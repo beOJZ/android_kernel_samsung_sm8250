@@ -1,4 +1,4 @@
-name: Build KernelSU Next for gts7xlwifi
+name: Build KernelSU Next (AnyKernel3) for gts7xlwifi
 
 on:
   workflow_dispatch:
@@ -19,12 +19,80 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          set -e
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison build-essential ccache curl flex git \
+            bc bison build-essential ccache clang curl flex git \
             libelf-dev libssl-dev lld llvm python3 wget zip zstd
 
       - name: Setup KernelSU Next
         run: |
           set -e
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
+
+      - name: Configure kernel (.config)
+        run: |
+          set -e
+          export ARCH=arm64
+          export SUBARCH=arm64
+
+          # 1. 生成基础 defconfig（若 sm8250-common 中指定了其他基础 defconfig，可在此修改）
+          make O=out ARCH=arm64 vendor/kona-perf_defconfig
+
+          # 2. 合并 gts7xlwifi 专属配置片段
+          if [ -f "arch/arm64/configs/vendor/samsung/gts7xlwifi.config" ]; then
+            ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/samsung/gts7xlwifi.config
+          fi
+
+          # 3. 启用 KernelSU 及 kprobe 相关配置项
+          ./scripts/config --file out/.config \
+            -e KSU \
+            -e KPROBES \
+            -e HAVE_KPROBES \
+            -e KPROBE_EVENTS \
+            -e KSU_KPROBE_HOOKS
+
+          make O=out ARCH=arm64 olddefconfig
+
+      - name: Build kernel image
+        run: |
+          set -e
+          make -j"$(nproc)" O=out \
+            ARCH=arm64 \
+            CC=clang \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            READELF=llvm-readelf
+
+      - name: Package AnyKernel3 flashable zip
+        run: |
+          set -e
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git anykernel
+          cd anykernel
+
+          # 清理模板中多余的示例文件与默认设备限制
+          rm -rf .git README.md
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/' anykernel.sh || true
+          sed -i 's/device.name1=.*/device.name1=gts7xlwifi/' anykernel.sh || true
+
+          # 拷贝编译生成的内核镜像
+          if [ -f "../out/arch/arm64/boot/Image.gz-dtb" ]; then
+            cp ../out/arch/arm64/boot/Image.gz-dtb .
+          elif [ -f "../out/arch/arm64/boot/Image.gz" ]; then
+            cp ../out/arch/arm64/boot/Image.gz .
+          else
+            echo "未找到生成的内核镜像文件"
+            exit 1
+          fi
+
+          zip -r9 "../gts7xlwifi-kernelsu-next-anykernel3.zip" .
+
+      - name: Upload AnyKernel3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gts7xlwifi-kernelsu-next-anykernel3
+          path: gts7xlwifi-kernelsu-next-anykernel3.zip
+          if-no-files-found: error
