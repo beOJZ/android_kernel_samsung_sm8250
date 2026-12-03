@@ -178,6 +178,19 @@ jobs:
           grep -E "^(# )?CONFIG_(KSU|KPROBES|KRETPROBES|LTO_CLANG|CFI_CLANG)" out/.config
           grep -q "^CONFIG_KSU=y" out/.config || { echo "CONFIG_KSU 未启用"; exit 1; }
 
+      - name: Apply KernelSU backports before kernel build
+        run: |
+          set -e
+          # KernelSU's Kbuild applies source backports while entering this subtree.
+          # Run it first so fs/namespace.o cannot compile before path_umount is added.
+          make -j1 O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CC="ccache clang" \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
+            drivers/kernelsu/
+          grep -q "^int path_umount" fs/namespace.c
+
       - name: Build kernel
         run: |
           set -e
