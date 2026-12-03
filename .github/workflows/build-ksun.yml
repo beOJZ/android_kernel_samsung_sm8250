@@ -181,14 +181,13 @@ jobs:
       - name: Apply KernelSU backports before kernel build
         run: |
           set -e
-          # KernelSU's Kbuild applies source backports while entering this subtree.
-          # Run it first so fs/namespace.o cannot compile before path_umount is added.
-          make -j1 O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-            CC="ccache clang" \
+          # Kbuild applies these backports while evaluating its makefile via $(shell).
+          # Evaluate this subtree first without compiling KernelSU or its SELinux headers.
+          make -n O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
-            drivers/kernelsu/
+            drivers/kernelsu/ >/dev/null
           grep -q "^int path_umount" fs/namespace.c
 
       - name: Build kernel
