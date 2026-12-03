@@ -1,98 +1,253 @@
+# 为 Galaxy Tab S7+ Wi-Fi (gts7xlwifi, SM-T970) 编译集成 KernelSU Next 的 LineageOS 内核
+#
+# 设计要点：
+# - 内核源码保持与 LineageOS 上游完全一致，KernelSU Next 只在 CI 中临时注入
+#   （官方 setup.sh），因此同步上游后无需任何手动改动即可继续编译。
+# - 本内核是三星 4.19 非 GKI 内核，使用 KernelSU Next 的 legacy 分支，
+#   并采用 "syscall table hook" 模式（无需 kprobes、无需手动修改内核源码）。
+# - 内核配置与 LineageOS 官方构建一致：
+#   vendor/kona-perf_defconfig + vendor/samsung/kona-sec-common.config + vendor/samsung/gts7xlwifi.config
+# - 使用 AOSP 预编译 Clang + LLVM=1 LLVM_IAS=1（与 LineageOS 构建系统一致）。
+
 name: Build KernelSU Next (AnyKernel3) for gts7xlwifi
 
 on:
   workflow_dispatch:
+    inputs:
+      ksu_ref:
+        description: "KernelSU Next 版本（legacy = legacy 分支最新；也可填 tag，如 v3.4.0-legacy）"
+        required: false
+        default: "legacy"
+      ksu_hook:
+        description: "KernelSU Next hook 模式"
+        required: false
+        default: "syscall_table"
+        type: choice
+        options:
+          - syscall_table
+          - kprobes
+  # 用户在网页上点 "Sync fork" 或手动推送代码后自动编译
+  push:
+    branches:
+      - lineage-24.0
+    paths-ignore:
+      - ".github/workflows/sync-upstream.yml"
+      - "**.md"
+  # 供 sync-upstream.yml 在同步上游后调用
+  workflow_call:
+    inputs:
+      ref:
+        description: "要编译的分支/提交"
+        required: false
+        type: string
+        default: ""
+      ksu_ref:
+        required: false
+        type: string
+        default: "legacy"
+      ksu_hook:
+        required: false
+        type: string
+        default: "syscall_table"
 
 permissions:
   contents: read
 
+concurrency:
+  group: build-ksun-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEVICE: gts7xlwifi
+  DEVICE_MODEL: SM-T970
+  # 与 LineageOS 构建 sm8250 内核时使用的 AOSP Clang 一致（Clang 20）
+  CLANG_VERSION: clang-r547379
+  KSU_REF: ${{ inputs.ksu_ref || 'legacy' }}
+  KSU_HOOK: ${{ inputs.ksu_hook || 'syscall_table' }}
+
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 240
 
     steps:
       - name: Checkout kernel source
         uses: actions/checkout@v4
         with:
-          ref: lineage-24.0
+          # workflow_call 时编译同步后的最新分支，其余情况编译触发事件对应的提交
+          ref: ${{ inputs.ref || '' }}
           fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
 
       - name: Install build dependencies
         run: |
           set -e
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison build-essential ccache clang curl flex git \
-            libelf-dev libssl-dev lld llvm python3 wget zip zstd
+            bc bison build-essential ccache cpio curl flex git \
+            libelf-dev libssl-dev lz4 python3 zip zstd
 
-      - name: Setup KernelSU Next
+      - name: Restore AOSP Clang from cache
+        id: cache-clang
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/clang
+          key: aosp-${{ env.CLANG_VERSION }}
+
+      - name: Download AOSP Clang
+        if: steps.cache-clang.outputs.cache-hit != 'true'
         run: |
           set -e
-          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
+          mkdir -p "$RUNNER_TEMP/clang"
+          curl -fsSL --retry 3 \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/${CLANG_VERSION}.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/clang"
+
+      - name: Setup toolchain PATH
+        run: |
+          echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/clang/bin/clang" --version
+
+      - name: Setup ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ env.DEVICE }}-${{ env.CLANG_VERSION }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ env.DEVICE }}-${{ env.CLANG_VERSION }}-
+
+      - name: Integrate KernelSU Next (${{ env.KSU_REF }})
+        run: |
+          set -e
+          # 官方集成脚本：https://kernelsu-next.github.io/webpage/pages/installation.html
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s "$KSU_REF"
+          echo "KernelSU Next: $(git -C KernelSU-Next describe --tags --always) ($(git -C KernelSU-Next rev-parse --short HEAD))"
+          echo "KSU_VERSION_STR=$(git -C KernelSU-Next describe --tags --always)" >> "$GITHUB_ENV"
 
       - name: Configure kernel (.config)
         run: |
           set -e
-          export ARCH=arm64
-          export SUBARCH=arm64
+          MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
 
-          # 1. 生成基础 defconfig（若 sm8250-common 中指定了其他基础 defconfig，可在此修改）
-          make O=out ARCH=arm64 vendor/kona-perf_defconfig
+          # 1. 与 LineageOS 官方构建相同的配置组合
+          make $MAKE_ARGS \
+            vendor/kona-perf_defconfig \
+            vendor/samsung/kona-sec-common.config \
+            vendor/samsung/${DEVICE}.config
 
-          # 2. 合并 gts7xlwifi 专属配置片段
-          if [ -f "arch/arm64/configs/vendor/samsung/gts7xlwifi.config" ]; then
-            ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/samsung/gts7xlwifi.config
+          # 2. 启用 KernelSU Next
+          ./scripts/config --file out/.config -e KSU -d KSU_DEBUG
+          if [ "$KSU_HOOK" = "kprobes" ]; then
+            ./scripts/config --file out/.config \
+              -e KPROBES -e KRETPROBES -e HAVE_KPROBES -e KPROBE_EVENTS \
+              -d KSU_MANUAL_HOOK -e KSU_KPROBES_HOOK -d KSU_SYSCALL_TABLE_HOOK
+          else
+            # 4.19 非 GKI 推荐：直接修补 sys_call_table，无需 kprobes/手动 hook
+            ./scripts/config --file out/.config \
+              -d KSU_MANUAL_HOOK -d KSU_KPROBES_HOOK -e KSU_SYSCALL_TABLE_HOOK
           fi
 
-          # 3. 启用 KernelSU 及 kprobe 相关配置项
-          ./scripts/config --file out/.config \
-            -e KSU \
-            -e KPROBES \
-            -e HAVE_KPROBES \
-            -e KPROBE_EVENTS \
-            -e KSU_KPROBE_HOOKS
+          make $MAKE_ARGS olddefconfig
 
-          make O=out ARCH=arm64 olddefconfig
+          echo "---- KernelSU 相关配置 ----"
+          grep -E "^(# )?CONFIG_(KSU|KPROBES|KRETPROBES|LTO_CLANG|CFI_CLANG)" out/.config
+          grep -q "^CONFIG_KSU=y" out/.config || { echo "CONFIG_KSU 未启用"; exit 1; }
 
-      - name: Build kernel image
+      - name: Build kernel
         run: |
           set -e
-          make -j"$(nproc)" O=out \
-            ARCH=arm64 \
-            CC=clang \
-            LD=ld.lld \
-            AR=llvm-ar \
-            NM=llvm-nm \
-            OBJCOPY=llvm-objcopy \
-            OBJDUMP=llvm-objdump \
-            READELF=llvm-readelf
+          export CCACHE_DIR=~/.cache/ccache
+          ccache -M 2G
+          make -j"$(nproc --all)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CC="ccache clang" \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
+            Image 2>&1 | tee build.log
+          test "${PIPESTATUS[0]}" -eq 0
+          ccache -s || true
+          ls -lh out/arch/arm64/boot/
+          grep -q "KernelSU" out/System.map || grep -qi "ksu" out/System.map
+          echo "KERNEL_RELEASE=$(cat out/include/config/kernel.release)" >> "$GITHUB_ENV"
 
       - name: Package AnyKernel3 flashable zip
         run: |
           set -e
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git anykernel
-          cd anykernel
+          rm -rf anykernel/.git anykernel/.github anykernel/README.md anykernel/modules anykernel/patch anykernel/ramdisk
 
-          # 清理模板中多余的示例文件与默认设备限制
-          rm -rf .git README.md
-          sed -i 's/do.devicecheck=1/do.devicecheck=0/' anykernel.sh || true
-          sed -i 's/device.name1=.*/device.name1=gts7xlwifi/' anykernel.sh || true
+          # gts7xlwifi: A-only 设备，boot header v2，只替换 boot.img 中的 kernel，保留原 dtb/ramdisk
+          cat > anykernel/anykernel.sh << EOF
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
 
-          # 拷贝编译生成的内核镜像
-          if [ -f "../out/arch/arm64/boot/Image.gz-dtb" ]; then
-            cp ../out/arch/arm64/boot/Image.gz-dtb .
-          elif [ -f "../out/arch/arm64/boot/Image.gz" ]; then
-            cp ../out/arch/arm64/boot/Image.gz .
-          else
-            echo "未找到生成的内核镜像文件"
-            exit 1
-          fi
+          ### AnyKernel setup
+          # global properties
+          properties() { '
+          kernel.string=LineageOS ${KERNEL_RELEASE} + KernelSU Next ${KSU_VERSION_STR} for ${DEVICE} (${DEVICE_MODEL})
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=${DEVICE}
+          device.name2=${DEVICE_MODEL}
+          device.name3=gts7xlwifixx
+          device.name4=
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; } # end properties
 
-          zip -r9 "../gts7xlwifi-kernelsu-next-anykernel3.zip" .
+          ### AnyKernel install
+          # boot shell variables
+          BLOCK=boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
 
-      - name: Upload AnyKernel3 artifact
+          # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
+          . tools/ak3-core.sh;
+
+          # boot install
+          split_boot; # 不解包 ramdisk，只替换内核
+          flash_boot;
+          ## end boot install
+          EOF
+          sed -i 's/^          //' anykernel/anykernel.sh
+
+          cp out/arch/arm64/boot/Image anykernel/Image
+          ZIP_NAME="${DEVICE}-KernelSU-Next-${KSU_VERSION_STR}-$(date +%Y%m%d)-$(git rev-parse --short HEAD).zip"
+          (cd anykernel && zip -r9 "../${ZIP_NAME}" . -x '.*')
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@v4
         with:
-          name: gts7xlwifi-kernelsu-next-anykernel3
-          path: gts7xlwifi-kernelsu-next-anykernel3.zip
+          name: ${{ env.DEVICE }}-KernelSU-Next-AnyKernel3
+          path: ${{ env.ZIP_NAME }}
           if-no-files-found: error
+
+      - name: Upload raw kernel Image and config
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.DEVICE }}-KernelSU-Next-Image
+          path: |
+            out/arch/arm64/boot/Image
+            out/.config
+          if-no-files-found: error
+
+      - name: Summary
+        run: |
+          {
+            echo "### gts7xlwifi KernelSU Next 内核"
+            echo "- 内核版本: \`${KERNEL_RELEASE}\`"
+            echo "- KernelSU Next: \`${KSU_VERSION_STR}\` (hook: \`${KSU_HOOK}\`)"
+            echo "- 源码提交: \`$(git rev-parse --short HEAD)\`"
+            echo "- 刷机包: \`${ZIP_NAME}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
