@@ -125,6 +125,27 @@ jobs:
           set -e
           # 官方集成脚本：https://kernelsu-next.github.io/webpage/pages/installation.html
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s "$KSU_REF"
+
+          # LineageOS 4.19.325-cip136-st20 已在 include/linux/uaccess.h 中反向移植 copy_to_kernel_nofault()，
+          # 而 KernelSU-Next legacy 的 patch_memory.c 对 <5.8 宏定义了同名宏并写在 #include <linux/uaccess.h> 之前，
+          # 会导致编译报错（-Wimplicit-int）。此处仅在检测到冲突时自动移除该兼容宏。
+          if grep -q "copy_to_kernel_nofault(" include/linux/uaccess.h && [ -f KernelSU-Next/kernel/hook/patch_memory.c ]; then
+            python3 - <<'PY'
+          import re
+          p = "KernelSU-Next/kernel/hook/patch_memory.c"
+          s = open(p).read()
+          new_s, n = re.subn(
+              r"#if LINUX_VERSION_CODE < KERNEL_VERSION\(5, 8, 0\)\s*\n#define copy_to_kernel_nofault\(dst, src, size\)[^\n]*\\\n\s*probe_kernel_write\(\(dst\), \(src\), \(size\)\)\s*\n#endif",
+              "/* copy_to_kernel_nofault already backported in linux/uaccess.h */",
+              s,
+              count=1,
+          )
+          if n:
+              open(p, "w").write(new_s)
+              print("Patched copy_to_kernel_nofault macro conflict in", p)
+          PY
+          fi
+
           echo "KernelSU Next: $(git -C KernelSU-Next describe --tags --always) ($(git -C KernelSU-Next rev-parse --short HEAD))"
           echo "KSU_VERSION_STR=$(git -C KernelSU-Next describe --tags --always)" >> "$GITHUB_ENV"
 
