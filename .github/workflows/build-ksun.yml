@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       ksu_ref:
-        description: "KernelSU Next 版本（legacy = legacy 分支最新；也可填 tag，如 v3.4.0-legacy）"
+        description: "KSUN 分支、标签或提交（留空使用固定的 legacy，配套 Manager v3.4.2）"
         required: false
-        default: "legacy"
+        default: ""
       ksu_hook:
         description: "KernelSU Next hook 模式"
         required: false
@@ -44,7 +44,7 @@ on:
       ksu_ref:
         required: false
         type: string
-        default: "legacy"
+        default: ""
       ksu_hook:
         required: false
         type: string
@@ -62,7 +62,8 @@ env:
   DEVICE_MODEL: SM-T970
   # 与 LineageOS 构建 sm8250 内核时使用的 AOSP Clang 一致（Clang 20）
   CLANG_VERSION: clang-r547379
-  KSU_REF: ${{ inputs.ksu_ref || 'legacy' }}
+  KSU_PIN: e3292239f3b8384cc52bdc6f23995d643271a7ce
+  KSU_REF: ${{ inputs.ksu_ref }}
   KSU_HOOK: ${{ inputs.ksu_hook || 'syscall_table' }}
 
 jobs:
@@ -120,11 +121,25 @@ jobs:
           restore-keys: |
             ccache-${{ env.DEVICE }}-${{ env.CLANG_VERSION }}-
 
-      - name: Integrate KernelSU Next (${{ env.KSU_REF }})
+      - name: Integrate KernelSU Next (${{ env.KSU_REF || env.KSU_PIN }})
         run: |
           set -e
           # 官方集成脚本：https://kernelsu-next.github.io/webpage/pages/installation.html
-          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s "$KSU_REF"
+          set -uo pipefail
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/$KSU_PIN/kernel/setup.sh" \
+            | bash -s -- "${KSU_REF:-$KSU_PIN}"
+          actual=$(git -C KernelSU-Next rev-parse HEAD)
+          ref=${KSU_REF:-$KSU_PIN}
+          expected=$(git -C KernelSU-Next rev-parse --verify --end-of-options "refs/remotes/origin/$ref^{commit}" 2>/dev/null ||
+                     git -C KernelSU-Next rev-parse --verify --end-of-options "$ref^{commit}")
+          test "$actual" = "$expected"
+          uapi=$(awk '/^#define KERNEL_SU_UAPI_VERSION / {print $3}' KernelSU-Next/uapi/supercall.h)
+          [[ "$uapi" =~ ^[0-9]+$ ]]
+          if [[ "$actual" == "$KSU_PIN" ]]; then
+            test "$uapi" = 5
+            echo "配套管理器 [KernelSU Next v3.4.2](https://github.com/KernelSU-Next/KernelSU-Next/releases/tag/v3.4.2)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "KSUN $actual / UAPI $uapi" | tee -a "$GITHUB_STEP_SUMMARY"
 
           # LineageOS 4.19.325-cip136-st20 已在 include/linux/uaccess.h 中反向移植 copy_to_kernel_nofault()，
           # 而 KernelSU-Next legacy 的 patch_memory.c 对 <5.8 宏定义了同名宏并写在 #include <linux/uaccess.h> 之前，
@@ -177,6 +192,7 @@ jobs:
           echo "---- KernelSU 相关配置 ----"
           grep -E "^(# )?CONFIG_(KSU|KPROBES|KRETPROBES|LTO_CLANG|CFI_CLANG)" out/.config
           grep -q "^CONFIG_KSU=y" out/.config || { echo "CONFIG_KSU 未启用"; exit 1; }
+          grep -Fxq "CONFIG_KSU_${KSU_HOOK^^}_HOOK=y" out/.config || { echo "Hook 配置不匹配"; exit 1; }
 
       - name: Apply KernelSU backports before kernel build
         run: |
@@ -257,6 +273,9 @@ jobs:
           cp out/arch/arm64/boot/Image anykernel/Image
           ZIP_NAME="${DEVICE}-KernelSU-Next-${KSU_VERSION_STR}-$(date +%Y%m%d)-$(git rev-parse --short HEAD).zip"
           (cd anykernel && zip -r9 "../${ZIP_NAME}" . -x '.*')
+          unzip -tq "$ZIP_NAME"
+          unzip -p "$ZIP_NAME" Image | cmp - out/arch/arm64/boot/Image
+          sha256sum "$ZIP_NAME" >> "$GITHUB_STEP_SUMMARY"
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
 
       - name: Upload AnyKernel3 zip
@@ -273,6 +292,7 @@ jobs:
           path: |
             out/arch/arm64/boot/Image
             out/.config
+          include-hidden-files: true
           if-no-files-found: error
 
       - name: Summary
