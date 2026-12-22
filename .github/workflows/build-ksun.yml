@@ -31,9 +31,8 @@ on:
     branches:
       - lineage-24.0
     paths-ignore:
-      - ".github/workflows/sync-upstream.yml"
       - "**.md"
-  # 供 sync-upstream.yml 在同步上游后调用
+  # 供其他 workflow 复用调用
   workflow_call:
     inputs:
       ref:
@@ -124,12 +123,14 @@ jobs:
       - name: Integrate KernelSU Next (${{ env.KSU_REF || env.KSU_PIN }})
         run: |
           set -e
+          # 在临时修改工作区前固定 scmversion，保留上游 commit 哈希并去掉 -dirty 后缀
+          ./scripts/setlocalversion --save-scmversion
           # 官方集成脚本：https://kernelsu-next.github.io/webpage/pages/installation.html
           set -uo pipefail
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/$KSU_PIN/kernel/setup.sh" \
-            | bash -s -- "${KSU_REF:-$KSU_PIN}"
-          actual=$(git -C KernelSU-Next rev-parse HEAD)
           ref=${KSU_REF:-$KSU_PIN}
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/$ref/kernel/setup.sh" \
+            | bash -s -- "$ref"
+          actual=$(git -C KernelSU-Next rev-parse HEAD)
           expected=$(git -C KernelSU-Next rev-parse --verify --end-of-options "refs/remotes/origin/$ref^{commit}" 2>/dev/null ||
                      git -C KernelSU-Next rev-parse --verify --end-of-options "$ref^{commit}")
           test "$actual" = "$expected"
@@ -187,12 +188,18 @@ jobs:
               -d KSU_MANUAL_HOOK -d KSU_KPROBES_HOOK -e KSU_SYSCALL_TABLE_HOOK
           fi
 
+          # 3. 启用 TCP BBR 及配套 FQ 队列调度并设为默认拥塞控制算法
+          ./scripts/config --file out/.config \
+            -e TCP_CONG_BBR -e NET_SCH_FQ \
+            -d DEFAULT_BIC -e DEFAULT_BBR
+
           make $MAKE_ARGS olddefconfig
           if [ "$KSU_HOOK" = "kprobes" ]; then
             for opt in KPROBES KRETPROBES HAVE_SYSCALL_TRACEPOINTS TRACEPOINTS FTRACE_SYSCALLS; do
               grep -Fxq "CONFIG_${opt}=y" out/.config || { echo "::error::Missing CONFIG_$opt"; exit 1; }
             done
           fi
+          grep -Fxq 'CONFIG_DEFAULT_TCP_CONG="bbr"' out/.config || { echo "::error::TCP BBR not set as default"; exit 1; }
 
           echo "---- KernelSU 相关配置 ----"
           grep -E "^(# )?CONFIG_(KSU|KPROBES|KRETPROBES|LTO_CLANG|CFI_CLANG)" out/.config
@@ -215,6 +222,7 @@ jobs:
         run: |
           set -e
           export CCACHE_DIR=~/.cache/ccache
+          export CCACHE_SLOPPINESS=file_macro,time_macros,include_file_mtime
           ccache -M 2G
           make -j"$(nproc --all)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CC="ccache clang" \
