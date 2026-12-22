@@ -72,7 +72,7 @@ jobs:
 
     steps:
       - name: Checkout kernel source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # workflow_call 时编译同步后的最新分支，其余情况编译触发事件对应的提交
           ref: ${{ inputs.ref || '' }}
@@ -93,7 +93,7 @@ jobs:
 
       - name: Restore AOSP Clang from cache
         id: cache-clang
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/clang
           key: aosp-${{ env.CLANG_VERSION }}
@@ -113,7 +113,7 @@ jobs:
           "$RUNNER_TEMP/clang/bin/clang" --version
 
       - name: Setup ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
           key: ccache-${{ env.DEVICE }}-${{ env.CLANG_VERSION }}-${{ github.sha }}
@@ -297,14 +297,14 @@ jobs:
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
 
       - name: Upload AnyKernel3 zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.DEVICE }}-KernelSU-Next-AnyKernel3
           path: ${{ env.ZIP_NAME }}
           if-no-files-found: error
 
       - name: Upload raw kernel Image and config
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.DEVICE }}-KernelSU-Next-Image
           path: |
