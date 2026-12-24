@@ -61,6 +61,7 @@ env:
   DEVICE_MODEL: SM-T970
   # 与 LineageOS 构建 sm8250 内核时使用的 AOSP Clang 一致（Clang 20）
   CLANG_VERSION: clang-r547379
+  AK3_PIN: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
   KSU_PIN: e3292239f3b8384cc52bdc6f23995d643271a7ce
   KSU_REF: ${{ inputs.ksu_ref }}
   KSU_HOOK: ${{ inputs.ksu_hook || 'kprobes' }}
@@ -68,15 +69,16 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 90
 
     steps:
       - name: Checkout kernel source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # workflow_call 时编译同步后的最新分支，其余情况编译触发事件对应的提交
           ref: ${{ inputs.ref || '' }}
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Free disk space
         run: |
@@ -93,7 +95,7 @@ jobs:
 
       - name: Restore AOSP Clang from cache
         id: cache-clang
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/clang
           key: aosp-${{ env.CLANG_VERSION }}
@@ -113,7 +115,7 @@ jobs:
           "$RUNNER_TEMP/clang/bin/clang" --version
 
       - name: Setup ccache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ccache
           key: ccache-${{ env.DEVICE }}-${{ env.CLANG_VERSION }}-${{ github.sha }}
@@ -140,6 +142,7 @@ jobs:
             test "$uapi" = 5
             echo "配套管理器 [KernelSU Next v3.4.2](https://github.com/KernelSU-Next/KernelSU-Next/releases/tag/v3.4.2)" >> "$GITHUB_STEP_SUMMARY"
           fi
+          echo "KSU_UAPI=$uapi" >> "$GITHUB_ENV"
           echo "KSUN $actual / UAPI $uapi" | tee -a "$GITHUB_STEP_SUMMARY"
 
           # LineageOS 4.19.325-cip136-st20 已在 include/linux/uaccess.h 中反向移植 copy_to_kernel_nofault()，
@@ -176,6 +179,7 @@ jobs:
             vendor/samsung/kona-sec-common.config \
             vendor/samsung/${DEVICE}.config
 
+          cp out/.config out/before-ksu.config
           # 2. 启用 KernelSU Next
           ./scripts/config --file out/.config -e KSU -d KSU_DEBUG
           if [ "$KSU_HOOK" = "kprobes" ]; then
@@ -194,6 +198,10 @@ jobs:
             -d DEFAULT_BIC -e DEFAULT_BBR
 
           make $MAKE_ARGS olddefconfig
+          python3 scripts/diffconfig out/before-ksu.config out/.config > out/config.diff
+          for opt in LTO_CLANG CFI_CLANG NET_SCH_FQ; do
+            grep -Fxq "CONFIG_$opt=y" out/.config || { echo "::error::Missing CONFIG_$opt"; exit 1; }
+          done
           if [ "$KSU_HOOK" = "kprobes" ]; then
             for opt in KPROBES KRETPROBES HAVE_SYSCALL_TRACEPOINTS TRACEPOINTS FTRACE_SYSCALLS; do
               grep -Fxq "CONFIG_${opt}=y" out/.config || { echo "::error::Missing CONFIG_$opt"; exit 1; }
@@ -233,18 +241,28 @@ jobs:
           test "${PIPESTATUS[0]}" -eq 0
           ccache -s || true
           ls -lh out/arch/arm64/boot/
-          grep -q "KernelSU" out/System.map || grep -qi "ksu" out/System.map
-          if [ "$KSU_HOOK" = "kprobes" ]; then
-            grep -aFq 'reboot kprobe registered successfully' out/arch/arm64/boot/Image || {
-              echo "::error::KSUN manager probe missing from Image"; exit 1;
-            }
+          image=out/arch/arm64/boot/Image
+          bytes=$(stat -c %s "$image")
+          # SM-T970: 68 MiB boot; reserve 8 MiB for header, ramdisk, DTB, alignment and AVB.
+          (( bytes > 0 && bytes <= 60*1024*1024 )) || { echo "::error::Image outside SM-T970 budget: $bytes"; exit 1; }
+          echo "Image: $bytes bytes / 60 MiB budget" >> "$GITHUB_STEP_SUMMARY"
+          sha256sum "$image" >> "$GITHUB_STEP_SUMMARY"
+          grep -Eq ' [Tt] ksu_[[:alnum:]_]+([.]|$)' out/System.map
+          if [[ "$KSU_HOOK" == kprobes && "$KSU_UAPI" == 5 ]]; then
+            for sym in ksu_handle_execveat ksu_handle_sys_reboot; do
+              grep -Eq " [Tt] $sym([.]|$)" out/System.map || { echo "::error::Missing $sym"; exit 1; }
+            done
           fi
           echo "KERNEL_RELEASE=$(cat out/include/config/kernel.release)" >> "$GITHUB_ENV"
 
       - name: Package AnyKernel3 flashable zip
         run: |
           set -e
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git anykernel
+          git init -q anykernel
+          git -C anykernel fetch --depth=1 https://github.com/osm0sis/AnyKernel3.git "$AK3_PIN"
+          git -C anykernel checkout --detach FETCH_HEAD
+          test "$(git -C anykernel rev-parse HEAD)" = "$AK3_PIN"
+          echo "AnyKernel3: $AK3_PIN" >> "$GITHUB_STEP_SUMMARY"
           rm -rf anykernel/.git anykernel/.github anykernel/README.md anykernel/modules anykernel/patch anykernel/ramdisk
 
           # gts7xlwifi: A-only 设备，boot header v2，只替换 boot.img 中的 kernel，保留原 dtb/ramdisk
@@ -286,36 +304,58 @@ jobs:
           flash_boot;
           ## end boot install
           EOF
-          sed -i 's/^          //' anykernel/anykernel.sh
+          bash -n anykernel/anykernel.sh
 
           cp out/arch/arm64/boot/Image anykernel/Image
-          ZIP_NAME="${DEVICE}-KernelSU-Next-${KSU_VERSION_STR}-${KSU_HOOK}-$(date +%Y%m%d)-$(git rev-parse --short HEAD).zip"
+          ZIP_NAME="${DEVICE}-KernelSU-Next-${KSU_VERSION_STR}-uapi${KSU_UAPI}-${KSU_HOOK}-$(date +%Y%m%d)-$(git rev-parse --short HEAD).zip"
           (cd anykernel && zip -r9 "../${ZIP_NAME}" . -x '.*')
+          sha256sum "$ZIP_NAME" > "$ZIP_NAME.sha256"
+          sha256sum -c "$ZIP_NAME.sha256"
           unzip -tq "$ZIP_NAME"
           unzip -p "$ZIP_NAME" Image | cmp - out/arch/arm64/boot/Image
           sha256sum "$ZIP_NAME" >> "$GITHUB_STEP_SUMMARY"
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
 
       - name: Upload AnyKernel3 zip
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ env.DEVICE }}-KernelSU-Next-AnyKernel3
           path: ${{ env.ZIP_NAME }}
           if-no-files-found: error
 
       - name: Upload raw kernel Image and config
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ env.DEVICE }}-KernelSU-Next-Image
           path: |
             out/arch/arm64/boot/Image
             out/.config
+            out/config.diff
+            out/before-ksu.config
+            ${{ env.ZIP_NAME }}.sha256
           include-hidden-files: true
           if-no-files-found: error
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gts7xlwifi-failure
+          include-hidden-files: true
+          if-no-files-found: ignore
+          path: |
+            build.log
+            out/.config
+            out/config.diff
 
       - name: Summary
         run: |
           {
+            echo '### Config delta (after KSUN injection, before vs after overrides)'
+            echo '~~~diff'
+            cat out/config.diff
+            echo '~~~'
+            echo "Warnings: $(grep -c 'warning:' build.log || true); KSUN: $(grep -ic 'drivers/kernelsu/.*warning:' build.log || true)"
             echo "### gts7xlwifi KernelSU Next 内核"
             echo "- 内核版本: \`${KERNEL_RELEASE}\`"
             echo "- KernelSU Next: \`${KSU_VERSION_STR}\` (hook: \`${KSU_HOOK}\`)"
