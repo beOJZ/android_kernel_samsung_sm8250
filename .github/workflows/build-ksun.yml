@@ -32,6 +32,8 @@ on:
       - lineage-24.0
     paths-ignore:
       - "**.md"
+      - "Documentation/**"
+      - ".github/dependabot.yml"
   # 供其他 workflow 复用调用
   workflow_call:
     inputs:
@@ -112,10 +114,13 @@ jobs:
       - name: Setup toolchain PATH
         run: |
           echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/clang/bin/clang" --version
+          "$RUNNER_TEMP/clang/bin/clang" --version | tee "$RUNNER_TEMP/compiler.txt"
+          grep -Fq "based on ${CLANG_VERSION#clang-}" "$RUNNER_TEMP/compiler.txt"
+          grep -Fq "clang version 20." "$RUNNER_TEMP/compiler.txt"
 
-      - name: Setup ccache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Restore ccache
+        id: restore-ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ccache
           key: ccache-${{ env.DEVICE }}-${{ env.CLANG_VERSION }}-${{ github.sha }}
@@ -142,6 +147,7 @@ jobs:
             test "$uapi" = 5
             echo "配套管理器 [KernelSU Next v3.4.2](https://github.com/KernelSU-Next/KernelSU-Next/releases/tag/v3.4.2)" >> "$GITHUB_STEP_SUMMARY"
           fi
+          echo "KSU_COMMIT=$actual" >> "$GITHUB_ENV"
           echo "KSU_UAPI=$uapi" >> "$GITHUB_ENV"
           echo "KSUN $actual / UAPI $uapi" | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -232,6 +238,7 @@ jobs:
           export CCACHE_DIR=~/.cache/ccache
           export CCACHE_SLOPPINESS=file_macro,time_macros,include_file_mtime
           ccache -M 2G
+          ccache -z
           make -j"$(nproc --all)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CC="ccache clang" \
             CROSS_COMPILE=aarch64-linux-gnu- \
@@ -316,6 +323,31 @@ jobs:
           sha256sum "$ZIP_NAME" >> "$GITHUB_STEP_SUMMARY"
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
 
+      - name: Record build inputs and measure cache hits
+        id: metrics
+        run: |
+          set -eu
+          export CCACHE_DIR=~/.cache/ccache
+          ccache --print-stats > out/ccache.stats
+          awk '
+            $1 == "direct_cache_hit" || $1 == "preprocessed_cache_hit" { hits += $2 }
+            $1 == "cache_miss" { misses += $2 }
+            END {
+              total = hits + misses
+              print "save=" (total > 0 && 100 * hits < 80 * total ? "true" : "false")
+              if (total) printf "rate=%.2f%%\n", 100 * hits / total
+              else print "rate=n/a"
+            }' out/ccache.stats >> "$GITHUB_OUTPUT"
+          {
+            echo "kernel=$(git rev-parse HEAD)"
+            echo "release=$KERNEL_RELEASE"
+            echo "ksun=$KSU_COMMIT uapi=$KSU_UAPI hook=$KSU_HOOK"
+            echo "anykernel3=$AK3_PIN"
+            echo "run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            head -1 "$RUNNER_TEMP/compiler.txt"
+            sha256sum out/.config out/arch/arm64/boot/Image "$ZIP_NAME"
+          } | tee out/build-info.txt
+
       - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -332,6 +364,8 @@ jobs:
             out/.config
             out/config.diff
             out/before-ksu.config
+            out/build-info.txt
+            out/ccache.stats
             ${{ env.ZIP_NAME }}.sha256
           include-hidden-files: true
           if-no-files-found: error
@@ -348,9 +382,21 @@ jobs:
             out/.config
             out/config.diff
 
+      - name: Save cold ccache on default branch only
+        if: github.ref == 'refs/heads/lineage-24.0' && steps.restore-ccache.outputs.cache-hit != 'true' && steps.metrics.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.restore-ccache.outputs.cache-primary-key }}
+
       - name: Summary
         run: |
           {
+            echo "ccache hit rate: ${{ steps.metrics.outputs.rate }}"
+            echo '~~~text'
+            cat out/build-info.txt
+            echo '~~~'
             echo '### Config delta (after KSUN injection, before vs after overrides)'
             echo '~~~diff'
             cat out/config.diff
