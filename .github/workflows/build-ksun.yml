@@ -14,6 +14,10 @@ name: Build KernelSU Next (AnyKernel3) for gts7xlwifi
 on:
   workflow_dispatch:
     inputs:
+      baseline_only:
+        description: "KSUN: omit the two lifetime fixes for comparison (default: apply fixes)"
+        type: boolean
+        default: false
       draft_release:
         description: "Create a private draft for default KSUN and NoKSU packages (no publishing)"
         type: boolean
@@ -69,6 +73,8 @@ env:
   CLANG_VERSION: clang-r547379
   AK3_PIN: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
   KSU_PIN: e3292239f3b8384cc52bdc6f23995d643271a7ce
+  KSU_BASELINE: ${{ inputs.baseline_only || false }}
+  FIX_SET: none
   KSU_REF: ${{ inputs.ksu_ref }}
   KSU_HOOK: ${{ inputs.ksu_hook || 'kprobes' }}
 
@@ -133,9 +139,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ env.DEVICE }}-${{ env.CLANG_VERSION }}-${{ github.sha }}
+          key: ${{ matrix.variant == 'NoKSU' && 'nok-ccache' || 'ccache' }}-${{ env.DEVICE }}-${{ env.CLANG_VERSION }}-${{ github.sha }}
           restore-keys: |
-            ccache-${{ env.DEVICE }}-${{ env.CLANG_VERSION }}-
+            ${{ matrix.variant == 'NoKSU' && 'nok-ccache' || 'ccache' }}-${{ env.DEVICE }}-${{ env.CLANG_VERSION }}-
 
       - name: Record unmodified kernel baseline
         if: matrix.variant == 'NoKSU'
@@ -169,6 +175,21 @@ jobs:
             test "$uapi" = 5
             echo "配套管理器 [KernelSU Next v3.4.2](https://github.com/KernelSU-Next/KernelSU-Next/releases/tag/v3.4.2)" >> "$GITHUB_STEP_SUMMARY"
           fi
+          # Apply only the reviewed upstream deltas to the exact UAPI 5 base.
+          if [[ "$actual" == "$KSU_PIN" && "$KSU_BASELINE" != true ]]; then
+            (
+              cd KernelSU-Next
+              for fix in 50b584bb9bf061ccd4b845e60a1039c10192215e 8e4dc0576ab6c329817948ad676b0c9fe510728c; do
+                git cat-file -e "$fix^{commit}" || git fetch --no-tags origin "$fix"
+                git diff --binary "$fix^" "$fix" | git apply --index -
+                echo "Applied $fix" | tee -a "$GITHUB_STEP_SUMMARY"
+              done
+              git diff --cached --check
+              test "$(git write-tree)" = bdbc84bf3919922020d9451acba96e99f2207c8e
+              git diff --exit-code HEAD -- uapi/
+            )
+            echo "FIX_SET=life1" >> "$GITHUB_ENV"
+          fi
           echo "KSU_COMMIT=$actual" >> "$GITHUB_ENV"
           echo "KSU_UAPI=$uapi" >> "$GITHUB_ENV"
           echo "KSUN $actual / UAPI $uapi" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -193,6 +214,7 @@ jobs:
           PY
           fi
 
+          git -C KernelSU-Next diff --binary HEAD > "$RUNNER_TEMP/ksun-applied.patch"
           echo "KernelSU Next: $(git -C KernelSU-Next describe --tags --always) ($(git -C KernelSU-Next rev-parse --short HEAD))"
           echo "KSU_VERSION_STR=$(git -C KernelSU-Next describe --tags --always)" >> "$GITHUB_ENV"
 
@@ -208,6 +230,9 @@ jobs:
             vendor/samsung/${DEVICE}.config
 
           cp out/.config out/before-ksu.config
+          if [[ "$VARIANT" == KernelSU-Next ]]; then
+            cp "$RUNNER_TEMP/ksun-applied.patch" out/ksun-applied.patch
+          fi
           if [[ "$VARIANT" == NoKSU ]]; then
             test ! -e drivers/kernelsu
             if grep -q '^CONFIG_KSU=y' out/.config; then exit 1; fi
@@ -315,6 +340,10 @@ jobs:
           if [[ "$VARIANT" == KernelSU-Next ]]; then
             label="KernelSU Next $KSU_VERSION_STR / UAPI $KSU_UAPI / $KSU_HOOK"
             prefix="$DEVICE-KernelSU-Next-$KSU_VERSION_STR-uapi$KSU_UAPI-$KSU_HOOK"
+            if [[ "$FIX_SET" == life1 ]]; then
+              label="$label / life1"
+              prefix="$prefix-life1"
+            fi
           fi
           cat > anykernel/anykernel.sh << EOF
           ### AnyKernel3 Ramdisk Mod Script
@@ -403,6 +432,14 @@ jobs:
             echo "kernel=$(git rev-parse HEAD)"
             echo "release=$KERNEL_RELEASE"
             echo "ksun=$KSU_COMMIT uapi=$KSU_UAPI hook=$KSU_HOOK"
+            echo "fix_set=$FIX_SET"
+            if [[ "$VARIANT" == KernelSU-Next ]]; then
+              sha256sum out/ksun-applied.patch
+              if [[ "$FIX_SET" == life1 ]]; then
+                echo "file_wrapper=50b584bb9bf061ccd4b845e60a1039c10192215e"
+                echo "pkg_observer=8e4dc0576ab6c329817948ad676b0c9fe510728c"
+              fi
+            fi
             echo "anykernel3=$AK3_PIN"
             echo "run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             head -1 "$RUNNER_TEMP/compiler.txt"
@@ -427,6 +464,7 @@ jobs:
             out/before-ksu.config
             out/build-info.txt
             out/ccache.stats
+            out/ksun-applied.patch
             ${{ env.ZIP_NAME }}.sha256
           include-hidden-files: true
           if-no-files-found: error
@@ -444,7 +482,7 @@ jobs:
             out/config.diff
 
       - name: Save cold ccache on default branch only
-        if: matrix.variant == 'KernelSU-Next' && github.ref == 'refs/heads/lineage-24.0' && steps.restore-ccache.outputs.cache-hit != 'true' && steps.metrics.outputs.save == 'true'
+        if: github.ref == 'refs/heads/lineage-24.0' && steps.restore-ccache.outputs.cache-hit != 'true' && steps.metrics.outputs.save == 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -472,7 +510,7 @@ jobs:
 
   draft:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.draft_release && github.ref == 'refs/heads/lineage-24.0' && !inputs.ksu_ref && inputs.ksu_hook == 'kprobes'
+    if: github.event_name == 'workflow_dispatch' && inputs.draft_release && !inputs.baseline_only && github.ref == 'refs/heads/lineage-24.0' && !inputs.ksu_ref && inputs.ksu_hook == 'kprobes'
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -494,5 +532,6 @@ jobs:
             grep -Fxq "kernel=$GITHUB_SHA" "assets/$variant-build-info.txt"
             unzip -p assets/"$DEVICE-$variant-"*.zip Image | cmp - "$variant/out/arch/arm64/boot/Image"
           done
+          cp KernelSU-Next/out/ksun-applied.patch assets/
           (cd assets && sha256sum -c ./*.zip.sha256)
-          gh release create "sm-t970-$GITHUB_RUN_ID" assets/* --draft --target "$GITHUB_SHA"             --title "SM-T970 LineageOS 24.x / ${GITHUB_SHA:0:12}"             --notes "Select ONE package: KernelSU Next UAPI 5 (Manager v3.4.2) or NoKSU (device defaults, NOT an original boot backup). Verify SHA256. Source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA ; KSUN: https://github.com/KernelSU-Next/KernelSU-Next/tree/$KSU_PIN"
+          gh release create "sm-t970-$GITHUB_RUN_ID" assets/* --draft --target "$GITHUB_SHA"             --title "SM-T970 LineageOS 24.x / ${GITHUB_SHA:0:12}"             --notes "Select ONE package: KernelSU Next UAPI 5 (Manager v3.4.2) or NoKSU (device defaults, NOT an original boot backup). Verify SHA256. Source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA ; KSUN: https://github.com/KernelSU-Next/KernelSU-Next/tree/$KSU_PIN + attached life1 patch"
