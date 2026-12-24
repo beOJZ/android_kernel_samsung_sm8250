@@ -14,6 +14,10 @@ name: Build KernelSU Next (AnyKernel3) for gts7xlwifi
 on:
   workflow_dispatch:
     inputs:
+      draft_release:
+        description: "Create a private draft for default KSUN and NoKSU packages (no publishing)"
+        type: boolean
+        default: false
       ksu_ref:
         description: "KSUN 分支、标签或提交（留空使用固定的 legacy，配套 Manager v3.4.2）"
         required: false
@@ -70,6 +74,12 @@ env:
 
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [KernelSU-Next, NoKSU]
+    env:
+      VARIANT: ${{ matrix.variant }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
@@ -127,7 +137,19 @@ jobs:
           restore-keys: |
             ccache-${{ env.DEVICE }}-${{ env.CLANG_VERSION }}-
 
+      - name: Record unmodified kernel baseline
+        if: matrix.variant == 'NoKSU'
+        run: |
+          ./scripts/setlocalversion --save-scmversion
+          {
+            echo KSU_COMMIT=none
+            echo KSU_VERSION_STR=none
+            echo KSU_UAPI=none
+            echo KSU_HOOK=none
+          } >> "$GITHUB_ENV"
+
       - name: Integrate KernelSU Next (${{ env.KSU_REF || env.KSU_PIN }})
+        if: matrix.variant == 'KernelSU-Next'
         run: |
           set -e
           # 在临时修改工作区前固定 scmversion，保留上游 commit 哈希并去掉 -dirty 后缀
@@ -186,6 +208,14 @@ jobs:
             vendor/samsung/${DEVICE}.config
 
           cp out/.config out/before-ksu.config
+          if [[ "$VARIANT" == NoKSU ]]; then
+            test ! -e drivers/kernelsu
+            if grep -q '^CONFIG_KSU=y' out/.config; then exit 1; fi
+            grep -Fxq 'CONFIG_LTO_CLANG=y' out/.config
+            grep -Fxq 'CONFIG_CFI_CLANG=y' out/.config
+            echo "NoKSU: device defaults, no KSUN or BBR overrides" > out/config.diff
+            exit 0
+          fi
           # 2. 启用 KernelSU Next
           ./scripts/config --file out/.config -e KSU -d KSU_DEBUG
           if [ "$KSU_HOOK" = "kprobes" ]; then
@@ -221,6 +251,7 @@ jobs:
           grep -Fxq "CONFIG_KSU_${KSU_HOOK^^}_HOOK=y" out/.config || { echo "Hook 配置不匹配"; exit 1; }
 
       - name: Apply KernelSU backports before kernel build
+        if: matrix.variant == 'KernelSU-Next'
         run: |
           set -e
           # Kbuild applies these backports while evaluating its makefile via $(shell).
@@ -254,6 +285,12 @@ jobs:
           (( bytes > 0 && bytes <= 60*1024*1024 )) || { echo "::error::Image outside SM-T970 budget: $bytes"; exit 1; }
           echo "Image: $bytes bytes / 60 MiB budget" >> "$GITHUB_STEP_SUMMARY"
           sha256sum "$image" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$VARIANT" == NoKSU ]]; then
+            if grep -Eq ' [Tt] ksu_handle_(execveat|sys_reboot)([.]|$)' out/System.map; then exit 1; fi
+            if grep -q '^CONFIG_KSU=y' out/.config; then exit 1; fi
+            echo "KERNEL_RELEASE=$(cat out/include/config/kernel.release)" >> "$GITHUB_ENV"
+            exit 0
+          fi
           grep -Eq ' [Tt] ksu_[[:alnum:]_]+([.]|$)' out/System.map
           if [[ "$KSU_HOOK" == kprobes && "$KSU_UAPI" == 5 ]]; then
             for sym in ksu_handle_execveat ksu_handle_sys_reboot; do
@@ -273,6 +310,12 @@ jobs:
           rm -rf anykernel/.git anykernel/.github anykernel/README.md anykernel/modules anykernel/patch anykernel/ramdisk
 
           # gts7xlwifi: A-only 设备，boot header v2，只替换 boot.img 中的 kernel，保留原 dtb/ramdisk
+          label="NoKSU - device defaults (not stock boot)"
+          prefix="$DEVICE-NoKSU"
+          if [[ "$VARIANT" == KernelSU-Next ]]; then
+            label="KernelSU Next $KSU_VERSION_STR / UAPI $KSU_UAPI / $KSU_HOOK"
+            prefix="$DEVICE-KernelSU-Next-$KSU_VERSION_STR-uapi$KSU_UAPI-$KSU_HOOK"
+          fi
           cat > anykernel/anykernel.sh << EOF
           ### AnyKernel3 Ramdisk Mod Script
           ## osm0sis @ xda-developers
@@ -280,7 +323,7 @@ jobs:
           ### AnyKernel setup
           # global properties
           properties() { '
-          kernel.string=LineageOS ${KERNEL_RELEASE} + KernelSU Next ${KSU_VERSION_STR} for ${DEVICE} (${DEVICE_MODEL})
+          kernel.string=LineageOS ${KERNEL_RELEASE} + ${label} for ${DEVICE} (${DEVICE_MODEL})
           do.devicecheck=1
           do.modules=0
           do.systemless=0
@@ -306,15 +349,32 @@ jobs:
           # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
           . tools/ak3-core.sh;
 
+          ui_print "SM-T970 | LineageOS 24.x | ${label}"
+          ui_print "Keep a matching boot backup. Recheck compatibility after OTA."
+          EOF
+          cat >> anykernel/anykernel.sh <<'AKCHECK'
+          # Do not treat recovery's own getprop as installed ROM metadata.
+          los_version=
+          for prop in /system_ext/etc/build.prop /system_ext/build.prop /system/system_ext/etc/build.prop /system/system_ext/build.prop /system_root/system/system_ext/etc/build.prop /system_root/system/system_ext/build.prop /product/etc/build.prop /product/build.prop /system/etc/build.prop /system/build.prop; do
+            [ -r "$prop" ] || continue
+            los_version=$(file_getprop "$prop" ro.lineage.build.version)
+            [ -n "$los_version" ] || los_version=$(file_getprop "$prop" ro.lineage.version)
+            [ -n "$los_version" ] && break
+          done
+          case "$los_version" in
+            24|24.*) ui_print "LineageOS $los_version" ;;
+            "") ui_print "WARNING: ROM version unavailable. LineageOS 24.x only." ;;
+            *) abort "Unsupported LineageOS $los_version (requires 24.x)" ;;
+          esac
           # boot install
           split_boot; # 不解包 ramdisk，只替换内核
           flash_boot;
           ## end boot install
-          EOF
+          AKCHECK
           bash -n anykernel/anykernel.sh
 
           cp out/arch/arm64/boot/Image anykernel/Image
-          ZIP_NAME="${DEVICE}-KernelSU-Next-${KSU_VERSION_STR}-uapi${KSU_UAPI}-${KSU_HOOK}-$(date +%Y%m%d)-$(git rev-parse --short HEAD).zip"
+          ZIP_NAME="${prefix}-$(date +%Y%m%d)-$(git rev-parse --short HEAD).zip"
           (cd anykernel && zip -r9 "../${ZIP_NAME}" . -x '.*')
           sha256sum "$ZIP_NAME" > "$ZIP_NAME.sha256"
           sha256sum -c "$ZIP_NAME.sha256"
@@ -339,6 +399,7 @@ jobs:
               else print "rate=n/a"
             }' out/ccache.stats >> "$GITHUB_OUTPUT"
           {
+            echo "variant=$VARIANT"
             echo "kernel=$(git rev-parse HEAD)"
             echo "release=$KERNEL_RELEASE"
             echo "ksun=$KSU_COMMIT uapi=$KSU_UAPI hook=$KSU_HOOK"
@@ -351,14 +412,14 @@ jobs:
       - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ env.DEVICE }}-KernelSU-Next-AnyKernel3
+          name: ${{ env.DEVICE }}-${{ matrix.variant }}-AnyKernel3
           path: ${{ env.ZIP_NAME }}
           if-no-files-found: error
 
       - name: Upload raw kernel Image and config
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ env.DEVICE }}-KernelSU-Next-Image
+          name: ${{ env.DEVICE }}-${{ matrix.variant }}-Image
           path: |
             out/arch/arm64/boot/Image
             out/.config
@@ -374,7 +435,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: gts7xlwifi-failure
+          name: gts7xlwifi-${{ matrix.variant }}-failure
           include-hidden-files: true
           if-no-files-found: ignore
           path: |
@@ -383,7 +444,7 @@ jobs:
             out/config.diff
 
       - name: Save cold ccache on default branch only
-        if: github.ref == 'refs/heads/lineage-24.0' && steps.restore-ccache.outputs.cache-hit != 'true' && steps.metrics.outputs.save == 'true'
+        if: matrix.variant == 'KernelSU-Next' && github.ref == 'refs/heads/lineage-24.0' && steps.restore-ccache.outputs.cache-hit != 'true' && steps.metrics.outputs.save == 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -397,14 +458,41 @@ jobs:
             echo '~~~text'
             cat out/build-info.txt
             echo '~~~'
-            echo '### Config delta (after KSUN injection, before vs after overrides)'
+            echo '### Device configuration / overrides'
             echo '~~~diff'
             cat out/config.diff
             echo '~~~'
             echo "Warnings: $(grep -c 'warning:' build.log || true); KSUN: $(grep -ic 'drivers/kernelsu/.*warning:' build.log || true)"
-            echo "### gts7xlwifi KernelSU Next 内核"
+            echo "### gts7xlwifi $VARIANT 内核"
             echo "- 内核版本: \`${KERNEL_RELEASE}\`"
             echo "- KernelSU Next: \`${KSU_VERSION_STR}\` (hook: \`${KSU_HOOK}\`)"
             echo "- 源码提交: \`$(git rev-parse --short HEAD)\`"
             echo "- 刷机包: \`${ZIP_NAME}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  draft:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.draft_release && github.ref == 'refs/heads/lineage-24.0' && !inputs.ksu_ref && inputs.ksu_hook == 'kprobes'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Validate both packages and create an unpublished draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir assets
+          for variant in KernelSU-Next NoKSU; do
+            gh run download "$GITHUB_RUN_ID" -n "$DEVICE-$variant-AnyKernel3" -D assets
+            gh run download "$GITHUB_RUN_ID" -n "$DEVICE-$variant-Image" -D "$variant"
+            cp "$variant"/*.zip.sha256 assets/
+            cp "$variant/out/build-info.txt" "assets/$variant-build-info.txt"
+            grep -Fxq "kernel=$GITHUB_SHA" "assets/$variant-build-info.txt"
+            unzip -p assets/"$DEVICE-$variant-"*.zip Image | cmp - "$variant/out/arch/arm64/boot/Image"
+          done
+          (cd assets && sha256sum -c ./*.zip.sha256)
+          gh release create "sm-t970-$GITHUB_RUN_ID" assets/* --draft --target "$GITHUB_SHA"             --title "SM-T970 LineageOS 24.x / ${GITHUB_SHA:0:12}"             --notes "Select ONE package: KernelSU Next UAPI 5 (Manager v3.4.2) or NoKSU (device defaults, NOT an original boot backup). Verify SHA256. Source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA ; KSUN: https://github.com/KernelSU-Next/KernelSU-Next/tree/$KSU_PIN"
