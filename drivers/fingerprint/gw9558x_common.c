@@ -260,7 +260,7 @@ static void gw9558_work_func_debug(struct work_struct *work)
 	if (gf_dev->reset_gpio)
 		rst_value = gpio_get_value(gf_dev->reset_gpio);
 
-	pr_info("ldo: %d, sleep: %d, tz: %d type: %s\n",
+	pr_debug("ldo: %d, sleep: %d, tz: %d type: %s\n",
 		gf_dev->ldo_onoff, rst_value, gf_dev->tz_mode,
 		sensor_status[gf_dev->sensortype + 2]);
 }
@@ -286,7 +286,7 @@ static void gw9558_timer_func(struct timer_list *t)
 
 static int gw9558_set_timer(struct gf_device *gf_dev)
 {
-	timer_setup(&gf_dev->dbg_timer, gw9558_timer_func, 0);
+	timer_setup(&gf_dev->dbg_timer, gw9558_timer_func, TIMER_DEFERRABLE);
 	gf_dev->wq_dbg = create_singlethread_workqueue("gw9558_debug_wq");
 	if (!gf_dev->wq_dbg) {
 		pr_err("could not create workqueue\n");

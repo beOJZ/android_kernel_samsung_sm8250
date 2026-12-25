@@ -77,7 +77,7 @@ static int __init gps_bcm4753_init(void)
 	}
 
 	gps_pwr_on = of_get_gpio(root_node, 0);
-    WARN(1, "gps_pwr_on gpio pin : %d\n", gps_pwr_on);
+	pr_info("gps_pwr_on gpio pin : %d\n", gps_pwr_on);
 	if (!gpio_is_valid(gps_pwr_on)) {
 		WARN(1, "Invalied gpio pin : %d\n", gps_pwr_on);
 		ret = -ENODEV;

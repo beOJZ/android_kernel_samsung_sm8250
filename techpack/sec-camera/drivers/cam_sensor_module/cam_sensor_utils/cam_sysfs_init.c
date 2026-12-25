@@ -64,6 +64,8 @@ extern int check_pd_ready;
 #endif
 
 #if defined(CONFIG_LEDS_PMIC_QPNP)
+extern ssize_t flash_power_show(struct device *dev, struct device_attribute *attr,
+	char *buf);
 extern ssize_t flash_power_store(struct device *dev, struct device_attribute *attr,
 	const char *buf, size_t size);
 #endif
@@ -6272,7 +6274,7 @@ static DEVICE_ATTR(front_tof_freq, S_IRUGO|S_IWUSR|S_IWGRP,
 #endif
 
 #if defined(CONFIG_LEDS_PMIC_QPNP)
-static DEVICE_ATTR(rear_flash, S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH, NULL, flash_power_store);
+static DEVICE_ATTR(rear_flash, S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH, flash_power_show, flash_power_store);
 #endif
 
 #if defined(CONFIG_CAMERA_ADAPTIVE_MIPI)

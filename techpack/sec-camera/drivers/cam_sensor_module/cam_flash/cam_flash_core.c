@@ -58,6 +58,7 @@ struct cam_flash_frame_setting g_flash_data;
 
 extern struct cam_flash_ctrl *g_flash_ctrl;
 struct cam_flash_frame_setting g_flash_data;
+static uint32_t g_flash_sysfs_val;
 
 typedef struct {
         uint32_t level;
@@ -829,6 +830,7 @@ int cam_torch_off(struct cam_flash_ctrl *flash_ctrl)
 	if (flash_ctrl->switch_trigger)
 		cam_res_mgr_led_trigger_event(flash_ctrl->switch_trigger,
 			(enum led_brightness)LED_SWITCH_OFF);
+	g_flash_sysfs_val = 0;
 	return 0;
 }
 EXPORT_SYMBOL(cam_torch_off);
@@ -2288,6 +2290,13 @@ int cam_flash_apply_request(struct cam_req_mgr_apply_request *apply)
 }
 
 #if defined(CONFIG_LEDS_PMIC_QPNP)
+ssize_t flash_power_show(struct device *dev, struct device_attribute *attr, char *buf);
+ssize_t flash_power_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%u\n", g_flash_sysfs_val);
+}
+EXPORT_SYMBOL(flash_power_show);
+
 ssize_t flash_power_store(struct device *dev, struct device_attribute *attr, const char *buf, size_t size)
 {
         int i = 0;
@@ -2335,6 +2344,7 @@ ssize_t flash_power_store(struct device *dev, struct device_attribute *attr, con
                 cam_torch_off(g_flash_ctrl);
                 g_flash_data.opcode = CAMERA_SENSOR_FLASH_OP_FIRELOW;
                 cam_flash_low(g_flash_ctrl,&g_flash_data);
+                g_flash_sysfs_val = value_u32;
                 CAM_INFO(CAM_FLASH,"torch on");
                 break;
 

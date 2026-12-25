@@ -790,7 +790,7 @@ struct dsi_panel_cmd_set *ss_brightness_gm2_gamma_comp(struct samsung_display_dr
 	if (vdd->br_info.common_br.bl_level <= 6) {
 		/* under 10nit (bl_level 6): 80% */
 		pcmds = ss_get_cmds(vdd, TX_GREEN_WEIGHT_80PERCENT);
-		LCD_INFO("green weight: 80%\n");
+		LCD_INFO("green weight: 80%%\n");
 	} else {
 		/* normal setting */
 		pcmds = ss_get_cmds(vdd, TX_GREEN_WEIGHT_NORMAL);
