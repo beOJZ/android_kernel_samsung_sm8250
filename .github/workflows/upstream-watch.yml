@@ -1,0 +1,97 @@
+name: SM-T970 upstream watch
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  push:
+    branches: [lineage-24.0]
+    paths: [".github/workflows/upstream-watch.yml"]
+
+concurrency:
+  group: gts7xlwifi-upstream-watch
+  cancel-in-progress: false
+permissions:
+  contents: read
+  issues: write
+jobs:
+  watch:
+    if: github.ref == 'refs/heads/lineage-24.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Compare tracked releases without merging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, json, os, re, subprocess
+          from urllib.parse import quote
+          repo = os.environ['GITHUB_REPOSITORY']
+          sha = os.environ['GITHUB_SHA']
+          ksu = 'KernelSU-Next/KernelSU-Next'
+          los = 'LineageOS/android_kernel_samsung_sm8250'
+          branch = 'lineage-24.0'
+          def api(path, data=None):
+              args = ['gh','api','repos/'+path]
+              if data is not None:
+                  args += ['--input','-']
+              return json.loads(subprocess.check_output(args,input=json.dumps(data).encode() if data else None))
+          def read(project, path, ref):
+              payload = api(f'{project}/contents/{path}?ref={ref}')
+              return base64.b64decode(payload['content']).decode()
+          def uapi(ref):
+              text = read(ksu,'uapi/supercall.h',ref)
+              return re.search(r'^#define\s+KERNEL_SU_UAPI_VERSION\s+(\d+)',text,re.M)[1]
+          wf = read(repo,'.github/workflows/build-ksun.yml',sha)
+          pin = re.search(r'^  KSU_PIN: ([0-9a-f]{40})$',wf,re.M)[1]
+          latest = api(ksu+'/releases/latest')
+          tag = latest['tag_name']
+          if not re.fullmatch(r'[a-zA-Z0-9_.+-]+',tag):
+              raise ValueError('Unexpected release tag')
+          legacy = api(ksu+'/commits/legacy')['sha']
+          upstream = api(los+'/commits/'+branch)['sha']
+          delta = api(f'{repo}/compare/{sha}...{upstream}?per_page=1')['ahead_by']
+          ahead = api(f'{ksu}/compare/{pin}...{legacy}?per_page=1')['ahead_by']
+          pv, lv = uapi(pin), uapi(legacy)
+          apk = any(a['name'].endswith('.apk') for a in latest['assets'])
+          rows = [
+            '## SM-T970 上游检查',
+            f'- LineageOS [{upstream[:12]}](https://github.com/{los}/commit/{upstream})：本分支未包含 {delta} 个提交。',
+            f'- KSUN 固定 [{pin[:12]}](https://github.com/{ksu}/commit/{pin})，UAPI {pv}。',
+            f'- legacy [{legacy[:12]}](https://github.com/{ksu}/commit/{legacy})，UAPI {lv}，相对固定提交新增 {ahead} 个提交（未扣除单独移植的补丁）。',
+            f'- 最新正式版 [{tag}](https://github.com/{ksu}/releases/tag/{quote(tag)})，包含 APK：{apk}。已验证组合：v3.4.2 + e3292239 / UAPI 5。',
+            '版本号或存在 APK 不代表兼容。更新前须单独构建和实机验证。此任务不修改源码。']
+          changes = []
+          if delta: changes.append('LineageOS')
+          if legacy != 'aff55cb161b41be6668079b32db9b8609c7640fa': changes.append('KSUN legacy')
+          if tag != 'v3.4.2' or not apk: changes.append('Manager')
+          if pv != '5': changes.append('UAPI baseline')
+          rows.append('- 待复核：'+('、'.join(changes) or '无新变化'))
+          report = '\n'.join(rows)
+          print(report)
+          def notify():
+              if not changes: return 'No new upstream changes.'
+              if os.environ.get('GITHUB_EVENT_NAME') == 'push': return 'Push preview: no issue writes.'
+              if not api(repo)['has_issues']: return 'Issues disabled: summary only.'
+              marker = '<!-- gts7xlwifi-watch-v1 -->'
+              body = marker+'\n'+report
+              page = 1
+              while True:
+                  items = api(f'{repo}/issues?state=open&per_page=100&page={page}')
+                  for item in items:
+                      if 'pull_request' in item or item['user']['login'] != 'github-actions[bot]': continue
+                      old = item.get('body') or ''
+                      if not old.startswith(marker): continue
+                      if old.strip() == body.strip(): return 'No change to tracking issue.'
+                      api(f"{repo}/issues/{item['number']}",{'body':body})
+                      return 'Updated tracking issue.'
+                  if len(items) < 100: break
+                  page += 1
+              api(repo+'/issues',{'title':'[SM-T970] 上游更新待复核','body':body})
+              return 'Opened tracking issue.'
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as out:
+              print(report,file=out,flush=True)
+              print(notify(),file=out)
+          PY

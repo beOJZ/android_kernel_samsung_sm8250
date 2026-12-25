@@ -42,6 +42,8 @@ on:
       - "**.md"
       - "Documentation/**"
       - ".github/dependabot.yml"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/workflows/upstream-watch.yml"
   # 供其他 workflow 复用调用
   workflow_call:
     inputs:
@@ -412,6 +414,41 @@ jobs:
           sha256sum "$ZIP_NAME" >> "$GITHUB_STEP_SUMMARY"
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
 
+      - name: Snapshot build sources and integration changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out/repro
+          cp out/.config out/repro/kernel.config
+          cp anykernel/anykernel.sh out/repro/
+          git rev-parse HEAD > out/repro/kernel.commit
+          git diff --binary HEAD -- . > out/repro/kernel-tracked.patch
+          if [[ "$VARIANT" == KernelSU-Next ]]; then
+            cp out/ksun-applied.patch out/repro/
+            # Use a private index so the kernel build checkout stays untouched.
+            (
+              cd KernelSU-Next
+              export GIT_INDEX_FILE="$RUNNER_TEMP/ksun-source.index"
+              git read-tree HEAD
+              git add -u -- .
+              tree=$(git write-tree)
+              git archive --format=tar.gz --prefix=KernelSU-Next/ "$tree" > ../out/repro/ksun-source.tar.gz
+              git diff --cached --binary HEAD > ../out/repro/ksun-final.patch
+            )
+            tar -tzf out/repro/ksun-source.tar.gz > "$RUNNER_TEMP/ksun.list"
+            grep -Fxq 'KernelSU-Next/kernel/Kbuild' "$RUNNER_TEMP/ksun.list"
+            grep -Fxq 'KernelSU-Next/uapi/supercall.h' "$RUNNER_TEMP/ksun.list"
+            tar -xOzf out/repro/ksun-source.tar.gz KernelSU-Next/uapi/supercall.h | cmp - KernelSU-Next/uapi/supercall.h
+          fi
+          (
+            cd out/repro
+            sha256sum ./* > ../source-checksums.txt
+            mv ../source-checksums.txt SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          tar -czf "out/$VARIANT-repro.tar.gz" -C out/repro .
+          tar -tzf "out/$VARIANT-repro.tar.gz"
+
       - name: Record build inputs and measure cache hits
         id: metrics
         run: |
@@ -443,7 +480,8 @@ jobs:
             echo "anykernel3=$AK3_PIN"
             echo "run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             head -1 "$RUNNER_TEMP/compiler.txt"
-            sha256sum out/.config out/arch/arm64/boot/Image "$ZIP_NAME"
+            echo "source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$(git rev-parse HEAD)"
+            sha256sum out/.config out/arch/arm64/boot/Image "$ZIP_NAME" "out/$VARIANT-repro.tar.gz"
           } | tee out/build-info.txt
 
       - name: Upload AnyKernel3 zip
@@ -464,6 +502,7 @@ jobs:
             out/before-ksu.config
             out/build-info.txt
             out/ccache.stats
+            out/${{ matrix.variant }}-repro.tar.gz
             out/ksun-applied.patch
             ${{ env.ZIP_NAME }}.sha256
           include-hidden-files: true
@@ -528,10 +567,23 @@ jobs:
             gh run download "$GITHUB_RUN_ID" -n "$DEVICE-$variant-AnyKernel3" -D assets
             gh run download "$GITHUB_RUN_ID" -n "$DEVICE-$variant-Image" -D "$variant"
             cp "$variant"/*.zip.sha256 assets/
+            grep -F "  out/$variant-repro.tar.gz" "$variant/out/build-info.txt" | (cd "$variant" && sha256sum -c -)
+            cp "$variant/out/$variant-repro.tar.gz" assets/
             cp "$variant/out/build-info.txt" "assets/$variant-build-info.txt"
             grep -Fxq "kernel=$GITHUB_SHA" "assets/$variant-build-info.txt"
             unzip -p assets/"$DEVICE-$variant-"*.zip Image | cmp - "$variant/out/arch/arm64/boot/Image"
           done
           cp KernelSU-Next/out/ksun-applied.patch assets/
           (cd assets && sha256sum -c ./*.zip.sha256)
-          gh release create "sm-t970-$GITHUB_RUN_ID" assets/* --draft --target "$GITHUB_SHA"             --title "SM-T970 LineageOS 24.x / ${GITHUB_SHA:0:12}"             --notes "Select ONE package: KernelSU Next UAPI 5 (Manager v3.4.2) or NoKSU (device defaults, NOT an original boot backup). Verify SHA256. Source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA ; KSUN: https://github.com/KernelSU-Next/KernelSU-Next/tree/$KSU_PIN + attached life1 patch"
+          (cd assets && sha256sum ./* > ../SHA256SUMS && mv ../SHA256SUMS . && sha256sum -c SHA256SUMS)
+          {
+            echo "SM-T970 / gts7xlwifi | LineageOS 24.x"
+            echo "Choose ONE ZIP. KernelSU-Next: UAPI 5, Manager v3.4.2, Kprobes, life1. NoKSU: device defaults, NOT a stock boot backup."
+            echo "Verify SHA256SUMS. Keep a matching boot backup. CI success is not a boot test."
+            echo "Kernel: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
+            echo "KSUN: https://github.com/KernelSU-Next/KernelSU-Next/tree/$KSU_PIN"
+            echo "AnyKernel3: https://github.com/osm0sis/AnyKernel3/tree/$AK3_PIN"
+            echo "See the matching repro archive for config, installer and source changes."
+          } > notes.md
+          gh release create "sm-t970-$GITHUB_RUN_ID" assets/* --draft --target "$GITHUB_SHA" \
+            --title "SM-T970 LineageOS 24.x / ${GITHUB_SHA:0:12}" --notes-file notes.md
