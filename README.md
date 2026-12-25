@@ -8,7 +8,7 @@ LineageOS 24.0 / gts7xlwifi，三星 4.19 内核。仅用于对应设备。本�
 
 | 使用场景 | Actions 附件 | 说明 |
 |---|---|---|
-| 保留当前 KSUN | gts7xlwifi-KernelSU-Next-AnyKernel3 | 默认 e3292239 + life1，UAPI 5，Kprobes，配 [Manager v3.4.2](https://github.com/KernelSU-Next/KernelSU-Next/releases/tag/v3.4.2) |
+| 保留当前 KSUN | gts7xlwifi-KernelSU-Next-AnyKernel3 | 默认 e3292239 + life1-r2，UAPI 5，Kprobes，配 [Manager v3.4.2](https://github.com/KernelSU-Next/KernelSU-Next/releases/tag/v3.4.2) |
 | 不注入 KSUN | gts7xlwifi-NoKSU-AnyKernel3 | 使用设备默认配置，不是原厂 boot |
 | 校验与复现 | 同版本 Image 附件 | Image、配置、差异、构建记录、校验值及 repro 压缩包 |
 
@@ -16,7 +16,7 @@ LineageOS 24.0 / gts7xlwifi，三星 4.19 内核。仅用于对应设备。本�
 
 ## 维护流程
 
-- push 到 lineage-24.0 默认构建两个变体，文档、模板和上游检查工作流单独变动不触发内核编译。手动构建的 baseline_only 会去掉两项 life1 修复。
+- push 到 lineage-24.0 默认构建两个变体，文档、模板和上游检查工作流单独变动不触发内核编译。手动构建的 baseline_only 会去掉 life1-r2 补丁组（保留 KSUN 配置调整）。
 - 每天 UTC 03:17（北京时间 11:17）检查 LineageOS、KSUN legacy 的提交与 UAPI、最新正式 Manager Release 的 APK。可在 Actions 手动执行。只提示，不合并或升级。正式版标签不能证明 UAPI 兼容。
 - 上游检查工作流本身发生变化时只预览。定时或手动运行发现新变化且 Issues 已启用时，创建或更新同一条未关闭的机器人跟踪 Issue；内容没变不重复更新。若仍有变化，关闭后可能重建。Issues 关闭时看 Actions 摘要。fork 需确认定时工作流已启用。
 - 仅在默认分支手动勾选 draft_release，保留默认 pin、kprobes 且不选 baseline_only，才会尝试生成未发布草稿。发布前核对两个变体、SHA256SUMS、源码与许可、实测记录。默认不会创建标签或公开发布。
