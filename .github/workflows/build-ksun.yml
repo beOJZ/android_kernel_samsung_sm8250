@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       baseline_only:
-        description: "KSUN: omit the life1-r2 backports for comparison (default: apply fixes)"
+        description: "KSUN: omit the life1-r3 backports for comparison (default: apply fixes)"
         type: boolean
         default: false
       draft_release:
@@ -190,8 +190,8 @@ jobs:
               test "$(git write-tree)" = 6ca98253c0ad909d82886b1f69483ffa7ab135e5
               git diff --exit-code HEAD -- uapi/
             )
-            echo "FIX_SET=life1-r2" >> "$GITHUB_ENV"
-            echo "KSU_VERSION_TAG_OVERRIDE=v3.4.0-legacy-life1-r2" >> "$GITHUB_ENV"
+            echo "FIX_SET=life1-r3" >> "$GITHUB_ENV"
+            echo "KSU_VERSION_TAG_OVERRIDE=v3.4.0-legacy-life1-r3" >> "$GITHUB_ENV"
           fi
           echo "KSU_COMMIT=$actual" >> "$GITHUB_ENV"
           echo "KSU_UAPI=$uapi" >> "$GITHUB_ENV"
@@ -221,7 +221,7 @@ jobs:
           echo "KernelSU Next: $(git -C KernelSU-Next describe --tags --always) ($(git -C KernelSU-Next rev-parse --short HEAD))"
           version=$(git -C KernelSU-Next describe --tags --always)
           if [[ "$actual" == "$KSU_PIN" && "$KSU_BASELINE" != true ]]; then
-            version="$version-life1-r2"
+            version="$version-life1-r3"
           fi
           echo "KSU_VERSION_STR=$version" >> "$GITHUB_ENV"
 
@@ -241,6 +241,7 @@ jobs:
             cp "$RUNNER_TEMP/ksun-applied.patch" out/ksun-applied.patch
           fi
           if [[ "$VARIANT" == NoKSU ]]; then
+            grep -Fxq 'CONFIG_IKCONFIG_PROC=y' out/.config || { echo "::error::LineageOS 24 requires /proc/config.gz"; exit 1; }
             test ! -e drivers/kernelsu
             if grep -q '^CONFIG_KSU=y' out/.config; then exit 1; fi
             grep -Fxq 'CONFIG_LTO_CLANG=y' out/.config
@@ -249,7 +250,7 @@ jobs:
             exit 0
           fi
           # 2. 启用 KernelSU Next
-          ./scripts/config --file out/.config -e KSU -d KSU_DEBUG -e IKCONFIG -d IKCONFIG_PROC
+          ./scripts/config --file out/.config -e KSU -d KSU_DEBUG -e IKCONFIG -e IKCONFIG_PROC
           if [ "$KSU_HOOK" = "kprobes" ]; then
             ./scripts/config --file out/.config \
               -e KPROBES -e FTRACE_SYSCALLS \
@@ -268,9 +269,8 @@ jobs:
 
           make $MAKE_ARGS olddefconfig
           python3 scripts/diffconfig out/before-ksu.config out/.config > out/config.diff
-          grep -Fxq '# CONFIG_IKCONFIG_PROC is not set' out/.config
           grep -Fxq 'CONFIG_DEFAULT_NET_SCH="fq"' out/.config
-          for opt in LTO_CLANG CFI_CLANG NET_SCH_FQ NET_SCH_DEFAULT DEFAULT_FQ IKCONFIG; do
+          for opt in LTO_CLANG CFI_CLANG NET_SCH_FQ NET_SCH_DEFAULT DEFAULT_FQ IKCONFIG IKCONFIG_PROC; do
             grep -Fxq "CONFIG_$opt=y" out/.config || { echo "::error::Missing CONFIG_$opt"; exit 1; }
           done
           if [ "$KSU_HOOK" = "kprobes" ]; then
@@ -315,6 +315,25 @@ jobs:
           ccache -s || true
           ls -lh out/arch/arm64/boot/
           image=out/arch/arm64/boot/Image
+          # Android Debug.isVmapStack aborts system_server if /proc/config.gz is absent.
+          python3 - "$image" <<'PY'
+          import sys, zlib
+          from pathlib import Path
+
+          def verify(image, config):
+              start = image.find(b'IKCFG_ST\x1f\x8b\x08')
+              if start < 0:
+                  raise SystemExit("::error::Missing embedded kernel config")
+              embedded = zlib.decompress(image[start+8:], 31)
+              if embedded != config:
+                  raise SystemExit("::error::Image and out/.config differ")
+              for opt in (b'CONFIG_IKCONFIG=y', b'CONFIG_IKCONFIG_PROC=y'):
+                  if opt not in embedded.splitlines():
+                      raise SystemExit("::error::LineageOS 24 system_server requires " + opt.decode())
+              print("Image IKCONFIG matches out/.config; /proc/config.gz enabled")
+
+          verify(Path(sys.argv[1]).read_bytes(), Path('out/.config').read_bytes())
+          PY
           bytes=$(stat -c %s "$image")
           # SM-T970: 68 MiB boot; reserve 8 MiB for header, ramdisk, DTB, alignment and AVB.
           (( bytes > 0 && bytes <= 60*1024*1024 )) || { echo "::error::Image outside SM-T970 budget: $bytes"; exit 1; }
@@ -326,9 +345,8 @@ jobs:
             echo "KERNEL_RELEASE=$(cat out/include/config/kernel.release)" >> "$GITHUB_ENV"
             exit 0
           fi
-          grep -Fxq '# CONFIG_IKCONFIG_PROC is not set' out/.config
           grep -Fxq 'CONFIG_DEFAULT_NET_SCH="fq"' out/.config
-          if [[ "$FIX_SET" == life1-r2 ]]; then
+          if [[ "$FIX_SET" == life1-r3 ]]; then
             grep -aFq "$KSU_VERSION_TAG_OVERRIDE" "$image"
           fi
           grep -Eq ' [Tt] ksu_[[:alnum:]_]+([.]|$)' out/System.map
@@ -482,7 +500,7 @@ jobs:
             echo "fix_set=$FIX_SET"
             if [[ "$VARIANT" == KernelSU-Next ]]; then
               sha256sum out/ksun-applied.patch
-              if [[ "$FIX_SET" == life1-r2 ]]; then
+              if [[ "$FIX_SET" == life1-r3 ]]; then
                 echo "version_tag=$KSU_VERSION_TAG_OVERRIDE"
                 echo "credential=4ba4b60fa04c226a30776adc40007a917204b268"
                 echo "credential_syntax=e1562dc4999b34dfb7bcc891043383e7ba7382e4"
@@ -638,7 +656,7 @@ jobs:
           (cd assets && sha256sum ./* > ../SHA256SUMS && mv ../SHA256SUMS . && sha256sum -c SHA256SUMS)
           {
             echo "SM-T970 / gts7xlwifi | LineageOS 24.x"
-            echo "Choose ONE ZIP. KernelSU-Next: UAPI 5, Manager v3.4.2, Kprobes, life1-r2. NoKSU: device defaults, NOT a stock boot backup."
+            echo "Choose ONE ZIP. KernelSU-Next: UAPI 5, Manager v3.4.2, Kprobes, life1-r3. NoKSU: device defaults, NOT a stock boot backup."
             echo "Verify SHA256SUMS. Keep a matching boot backup. CI success is not a boot test."
             echo "Kernel: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
             echo "KSUN: https://github.com/KernelSU-Next/KernelSU-Next/tree/$KSU_PIN"
