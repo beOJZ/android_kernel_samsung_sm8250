@@ -6711,9 +6711,9 @@ int ss_brightness_dcs(struct samsung_display_driver_data *vdd, int level, int ba
 				if(!locked)
 					mutex_unlock(&vdd->exclusive_tx.ex_tx_lock);
 			} else {
-				LCD_INFO("tx bl cmd +\n");
+				LCD_DEBUG("tx bl cmd +\n");
 				ss_send_cmd(vdd, TX_BRIGHT_CTRL);
-				LCD_INFO("tx bl cmd -\n");
+				LCD_DEBUG("tx bl cmd -\n");
 			}
 
 			if (!IS_ERR_OR_NULL(ss_get_cmds(vdd, TX_BLIC_DIMMING)->cmds)) {

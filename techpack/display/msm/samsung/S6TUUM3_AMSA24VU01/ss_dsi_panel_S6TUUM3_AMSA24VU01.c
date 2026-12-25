@@ -73,7 +73,7 @@ static struct dsi_panel_cmd_set *__ss_vrr(struct samsung_display_driver_data *vd
 	}
 
 	if (panel && panel->cur_mode) {
-		LCD_INFO("VRR: cur_mode: %dx%d@%d%s, %s, running:%d\n",
+		LCD_DEBUG("VRR: cur_mode: %dx%d@%d%s, %s, running:%d\n",
 				panel->cur_mode->timing.h_active,
 				panel->cur_mode->timing.v_active,
 				panel->cur_mode->timing.refresh_rate,
@@ -110,7 +110,7 @@ static struct dsi_panel_cmd_set *__ss_vrr(struct samsung_display_driver_data *vd
 			break;
 	}
 
-	LCD_INFO("VRR: %s, FPS:%dhz-> %dhz%s (cur: %d%s, target: %d%s)\n",
+	LCD_DEBUG("VRR: %s, FPS:%dhz-> %dhz%s (cur: %d%s, target: %d%s)\n",
 			ss_get_brr_mode_name(brr_mode),
 			prev_refresh_rate, cur_rr,
 			cur_hs ? "HS" : "NM",
@@ -125,7 +125,7 @@ static struct dsi_panel_cmd_set *__ss_vrr(struct samsung_display_driver_data *vd
 		vrr_gap = ktime_ms_delta(ktime_get(), time_vrr);
 
 		if (vrr_gap < 15) { /* Add delay to make 2frame btw freq cmds */
-			LCD_INFO("VRR: vrr_gap = %lld ms\n", vrr_gap);
+			LCD_DEBUG("VRR: vrr_gap = %lld ms\n", vrr_gap);
 #if 0	/* Hold adding delay */
 			usleep_range((15-vrr_gap) * 1000, (15-vrr_gap) * 1000);
 			LCD_INFO("VRR: vrr_gap = %lld ms. Waited for %lld ms\n", vrr_gap, (15-vrr_gap));
@@ -777,29 +777,29 @@ struct dsi_panel_cmd_set *ss_brightness_gm2_gamma_comp(struct samsung_display_dr
 	char id3 = ss_panel_id2_get(vdd);
 	int cur_rr = vdd->vrr.cur_refresh_rate;
 
-	LCD_INFO("+++ ID3: 0x%x, bl_level: %d, VRR: %d Hz poc:%d\n",
+	LCD_DEBUG("+++ ID3: 0x%x, bl_level: %d, VRR: %d Hz poc:%d\n",
 			id3, vdd->br_info.common_br.bl_level, cur_rr, poc_done);
 
 	if ((id3 > 0x19 || id3 < 0x16) || /* support ID3 0x16 ~ 0x19*/
 			(cur_rr != 120) || /* support for VRR 120HS */
 			poc_done) { /* Avoid comp if poc has done */
-		LCD_INFO("skip green weight\n");
+		LCD_DEBUG("skip green weight\n");
 		return NULL;
 	}
 
 	if (vdd->br_info.common_br.bl_level <= 6) {
 		/* under 10nit (bl_level 6): 80% */
 		pcmds = ss_get_cmds(vdd, TX_GREEN_WEIGHT_80PERCENT);
-		LCD_INFO("green weight: 80%%\n");
+		LCD_DEBUG("green weight: 80%%\n");
 	} else {
 		/* normal setting */
 		pcmds = ss_get_cmds(vdd, TX_GREEN_WEIGHT_NORMAL);
-		LCD_INFO("green weight: normal\n");
+		LCD_DEBUG("green weight: normal\n");
 	}
 
 	*level_key = LEVEL_KEY_NONE;
 
-	LCD_INFO("--- ID3: 0x%x, bl_level: %d, VRR: %d Hz\n",
+	LCD_DEBUG("--- ID3: 0x%x, bl_level: %d, VRR: %d Hz\n",
 			id3, vdd->br_info.common_br.bl_level, cur_rr);
 
 	return pcmds;
@@ -816,7 +816,7 @@ static struct dsi_panel_cmd_set * ss_brightness_gamma_mode2_normal(struct samsun
 
 	pcmds = ss_get_cmds(vdd, TX_GAMMA_MODE2_NORMAL);
 
-	LCD_INFO("Normal : bl_level:%d, prev_bl:%d, finger:%d exit_cnt:%d Pstate:%d(2:on),%d,%d\n",
+	LCD_DEBUG("Normal : bl_level:%d, prev_bl:%d, finger:%d exit_cnt:%d Pstate:%d(2:on),%d,%d\n",
 		vdd->br_info.common_br.bl_level, prev_bl_s6tuum3, vdd->finger_mask_updated, finger_exit_cnt,
 		vdd->panel_state, vdd->display_status_dsi.wait_disp_on, init_smooth_off);
 
@@ -1392,9 +1392,9 @@ static struct dsi_panel_cmd_set *ss_acl_on(struct samsung_display_driver_data *v
 	if (vdd->br_info.common_br.bl_level <= MAX_BL_PF_LEVEL)
 		pcmds->cmds[0].msg.tx_buf[1] = 0x02;	/* 55h 0x02 ACL 15% */
 	else
-		LCD_INFO("not normal bl_level for acl :%d\n");
+		LCD_DEBUG("not normal bl_level for acl :%d\n", vdd->br_info.common_br.bl_level);
 
-	LCD_INFO("gradual_acl: %d, acl per: 0x%x\n",
+	LCD_DEBUG("gradual_acl: %d, acl per: 0x%x\n",
 			vdd->br_info.gradual_acl_val, pcmds->cmds[0].msg.tx_buf[1]);
 
 	return pcmds;

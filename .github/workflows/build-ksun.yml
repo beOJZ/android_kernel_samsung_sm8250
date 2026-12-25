@@ -241,9 +241,10 @@ jobs:
             cp "$RUNNER_TEMP/ksun-applied.patch" out/ksun-applied.patch
           fi
           if [[ "$VARIANT" == NoKSU ]]; then
-            for opt in IKCONFIG IKCONFIG_PROC VMAP_STACK LTO_CLANG CFI_CLANG; do
+            for opt in IKCONFIG IKCONFIG_PROC VMAP_STACK LTO_CLANG CFI_CLANG SLAB_FREELIST_RANDOM SLAB_FREELIST_HARDENED BPF_UNPRIV_DEFAULT_OFF; do
               grep -Fxq "CONFIG_$opt=y" out/.config || { echo "::error::Missing CONFIG_$opt"; exit 1; }
             done
+            grep -Fxq 'CONFIG_LOG_BUF_SHIFT=18' out/.config || { echo "::error::Missing CONFIG_LOG_BUF_SHIFT=18"; exit 1; }
             test ! -e drivers/kernelsu
             if grep -q '^CONFIG_KSU=y' out/.config; then exit 1; fi
             echo "NoKSU: device defaults, no KSUN or BBR overrides" > out/config.diff
@@ -270,9 +271,10 @@ jobs:
           make $MAKE_ARGS olddefconfig
           python3 scripts/diffconfig out/before-ksu.config out/.config > out/config.diff
           grep -Fxq 'CONFIG_DEFAULT_NET_SCH="fq"' out/.config
-          for opt in LTO_CLANG CFI_CLANG NET_SCH_FQ NET_SCH_DEFAULT DEFAULT_FQ IKCONFIG IKCONFIG_PROC VMAP_STACK; do
+          for opt in LTO_CLANG CFI_CLANG NET_SCH_FQ NET_SCH_DEFAULT DEFAULT_FQ IKCONFIG IKCONFIG_PROC VMAP_STACK SLAB_FREELIST_RANDOM SLAB_FREELIST_HARDENED BPF_UNPRIV_DEFAULT_OFF; do
             grep -Fxq "CONFIG_$opt=y" out/.config || { echo "::error::Missing CONFIG_$opt"; exit 1; }
           done
+          grep -Fxq 'CONFIG_LOG_BUF_SHIFT=18' out/.config || { echo "::error::Missing CONFIG_LOG_BUF_SHIFT=18"; exit 1; }
           if [ "$KSU_HOOK" = "kprobes" ]; then
             for opt in KPROBES KRETPROBES HAVE_SYSCALL_TRACEPOINTS TRACEPOINTS FTRACE_SYSCALLS; do
               grep -Fxq "CONFIG_${opt}=y" out/.config || { echo "::error::Missing CONFIG_$opt"; exit 1; }
