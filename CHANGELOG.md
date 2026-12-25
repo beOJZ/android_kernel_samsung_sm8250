@@ -2,7 +2,9 @@
 
 | 版本 | 提交与构建 | 内容 | 实测边界 |
 |---|---|---|---|
-| life1-r3 | 本次修复 | 恢复 IKCONFIG_PROC，打包前对两个 Image 验证内嵌配置，保留 r2 补丁与 fq | 待实机验证 |
+| life1-r4 | 本次构建 | 新增 4 项 KSUN legacy 上游修复（共 12 项，UAPI 5 不变），内嵌配置强校验补齐 CONFIG_VMAP_STACK=y，同步文档 | 待实机验证 |
+| 驱动修复 | [af0c1e10](https://github.com/beOJZ/android_kernel_samsung_sm8250/actions/runs/51729952954) | 修复 S6TUUM3/sde_encoder 格式串、sec_gps_bcm4753 无条件 WARN、rear_flash show 接口、gw9558x 11s 刷屏与空闲唤醒 | KSUN 实机开机、Enforcing、Manager、rear_flash 读取及 dmesg 警告消除均已验证；NoKSU 未刷 |
+| life1-r3 | [9abee10c](https://github.com/beOJZ/android_kernel_samsung_sm8250/actions/runs/51720247873) | 恢复 IKCONFIG_PROC，打包前对两个 Image 验证内嵌配置，保留 r2 补丁与 fq | KSUN 实机开机、解锁、system_server 稳定、UID 0、Enforcing、/proc/config.gz 及 wlan0 5× fq 已验证 |
 | life1-r2（KSUN 请勿刷入） | ad43c59b | 关闭配置接口引发 Android Debug.isVmapStack 致命断言 | 50 份 system_server 崩溃记录；已回退第五阶段 |
 | 第五阶段 | [9f8ea1c2](https://github.com/beOJZ/android_kernel_samsung_sm8250/actions/runs/51710960531) | 上游跟踪、复现归档、草稿校验及文档 | 双版本归档校验通过，KSUN 实机 Image 和配置匹配 |
 | 第四阶段 | [32ae59ec](https://github.com/beOJZ/android_kernel_samsung_sm8250/actions/runs/51669022645) | life1 文件引用与监听对象修复，分离缓存 | KSUN 实机 Image 与配置一致；长期资源释放未做压力验证 |
