@@ -245,6 +245,7 @@ jobs:
               grep -Fxq "CONFIG_$opt=y" out/.config || { echo "::error::Missing CONFIG_$opt"; exit 1; }
             done
             grep -Fxq 'CONFIG_LOG_BUF_SHIFT=18' out/.config || { echo "::error::Missing CONFIG_LOG_BUF_SHIFT=18"; exit 1; }
+            grep -Fxq 'CONFIG_DEFAULT_IOSCHED="deadline"' out/.config || { echo "::error::Missing CONFIG_DEFAULT_IOSCHED=deadline"; exit 1; }
             test ! -e drivers/kernelsu
             if grep -q '^CONFIG_KSU=y' out/.config; then exit 1; fi
             echo "NoKSU: device defaults, no KSUN or BBR overrides" > out/config.diff
@@ -275,6 +276,7 @@ jobs:
             grep -Fxq "CONFIG_$opt=y" out/.config || { echo "::error::Missing CONFIG_$opt"; exit 1; }
           done
           grep -Fxq 'CONFIG_LOG_BUF_SHIFT=18' out/.config || { echo "::error::Missing CONFIG_LOG_BUF_SHIFT=18"; exit 1; }
+          grep -Fxq 'CONFIG_DEFAULT_IOSCHED="deadline"' out/.config || { echo "::error::Missing CONFIG_DEFAULT_IOSCHED=deadline"; exit 1; }
           if [ "$KSU_HOOK" = "kprobes" ]; then
             for opt in KPROBES KRETPROBES HAVE_SYSCALL_TRACEPOINTS TRACEPOINTS FTRACE_SYSCALLS; do
               grep -Fxq "CONFIG_${opt}=y" out/.config || { echo "::error::Missing CONFIG_$opt"; exit 1; }
