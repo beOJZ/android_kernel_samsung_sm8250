@@ -823,8 +823,13 @@ void fts_change_scan_rate(struct fts_ts_info *info, u8 rate)
 
 void fts_interrupt_set(struct fts_ts_info *info, int enable)
 {
-	struct irq_desc *desc = irq_to_desc(info->irq);
+	struct irq_desc *desc;
 
+	/* Probe checks the firmware before request_threaded_irq(). */
+	if (!info->irq_enabled)
+		return;
+
+	desc = irq_to_desc(info->irq);
 	mutex_lock(&info->irq_mutex);
 
 	if (enable) {
