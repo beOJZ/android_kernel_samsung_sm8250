@@ -87,6 +87,13 @@ static void
 cpu_enable_trap_ctr_access(const struct arm64_cpu_capabilities *__unused)
 {
 	sysreg_clear_set(sctlr_el1, SCTLR_EL1_UCT, 0);
+#ifdef CONFIG_MACH_GTS7XLWIFI_EUR_OPEN
+	isb();
+	if (read_sysreg(sctlr_el1) & SCTLR_EL1_UCT) {
+		pr_err("gts7xl-r6 CTR trap unavailable on CPU%d\n", smp_processor_id());
+		add_taint(TAINT_CPU_OUT_OF_SPEC, LOCKDEP_STILL_OK);
+	}
+#endif
 }
 
 atomic_t arm64_el2_vector_last_slot = ATOMIC_INIT(-1);

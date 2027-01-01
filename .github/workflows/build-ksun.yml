@@ -223,6 +223,8 @@ jobs:
           test "$uapi" = 7
           git -C KernelSU-Next apply --check ../gts7xl-adb-root.patch
           git -C KernelSU-Next apply ../gts7xl-adb-root.patch
+          git -C KernelSU-Next apply --check ../gts7xl-optional.patch
+          git -C KernelSU-Next apply ../gts7xl-optional.patch
           git -C KernelSU-Next diff --binary HEAD > "$RUNNER_TEMP/ksun-applied.patch"
           echo "KernelSU Next: $(git -C KernelSU-Next describe --tags --always) ($(git -C KernelSU-Next rev-parse --short HEAD))"
           version=$(git -C KernelSU-Next describe --tags --always)
@@ -360,6 +362,9 @@ jobs:
             grep -aFq "$KSU_VERSION_TAG_OVERRIDE" "$image"
           fi
           grep -aFq 'gts7xl-r2: direct adb_root unavailable' "$image"
+          grep -aFq 'gts7xl-r6 sepol: optional' "$image"
+          grep -aFq 'gts7xl-r6 CTR handled' "$image"
+          grep -aFq 'gts7xl-r6 strict CPU' "$image"
           if grep -aFq '/data/adb/ksu/lib/libadbroot.so' "$image"; then exit 1; fi
           grep -Eq ' [Tt] ksu_[[:alnum:]_]+([.]|$)' out/System.map
           if [[ "$KSU_HOOK" == kprobes && "$KSU_UAPI" == 5 ]]; then

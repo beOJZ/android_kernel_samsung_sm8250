@@ -1,0 +1,68 @@
+--- a/kernel/selinux/rules.c
++++ b/kernel/selinux/rules.c
+@@ -659,4 +659,34 @@
+ };
+ 
++/* PV04 legacy batch ABI: guard only the stock Zygisk Next 905 prefix.
++ * A missing optional target means no rule is applicable, not a grant.
++ * Never rename a domain or wildcard an absent target.
++ */
++static bool gts7xl_allow_tuple(const struct sepol_data *h, const char **a,
++			       const char *src, const char *tgt,
++			       const char *cls, const char *perm)
++{
++	return h->cmd == KSU_SEPOLICY_CMD_NORMAL_PERM &&
++	       h->subcmd == KSU_SEPOLICY_SUBCMD_NORMAL_PERM_ALLOW &&
++	       a[0] && a[1] && a[2] && a[3] &&
++	       !strcmp(a[0], src) && !strcmp(a[1], tgt) &&
++	       !strcmp(a[2], cls) && !strcmp(a[3], perm);
++}
++
++static bool gts7xl_optional(struct policydb *db, u32 n,
++			     const struct sepol_data *h, const char **a)
++{
++	bool match = false;
++
++	if (n == 3 || n == 4)
++		match = gts7xl_allow_tuple(h, a, "zygote", "nsfs", "file", "open") ||
++			gts7xl_allow_tuple(h, a, "zygote", "nsfs", "file", "read");
++	else if (n == 10)
++		match = gts7xl_allow_tuple(h, a, "zygote", "magisk", "lnk_file", "read");
++
++	return match && ksu_exists(db, "zygote") && ksu_exists(db, "ksu") &&
++	       !ksu_exists(db, a[1]);
++}
++
+ static int handle_sepolicy_fn(void *data)
+ {
+@@ -665,4 +695,5 @@
+ 	u32 cmd_index = 0;
+ 	int success_cmd_count = 0;
++	bool zn_prefix = true;
+ 
+ 	struct policydb *db = get_policydb();
+@@ -699,4 +730,24 @@
+ 				goto out;
+ 			}
++		}
++
++		if (cmd_index == 0)
++			zn_prefix = gts7xl_allow_tuple(&header, args, "system_server",
++						      "system_server", "process", "execmem");
++		else if (cmd_index == 1)
++			zn_prefix &= gts7xl_allow_tuple(&header, args, "zygote",
++						       "zygote", "process", "execmem");
++		else if (cmd_index == 2)
++			zn_prefix &= gts7xl_allow_tuple(&header, args, "zygote",
++						       "zygote", "capability", "sys_chroot");
++
++		if (zn_prefix && gts7xl_optional(db, cmd_index, &header, args)) {
++			pr_info("gts7xl-r6 sepol: optional #%u skipped: absent %s (%s:%s)\n",
++				cmd_index, args[1], args[2], args[3]);
++			/* ABI reports handled commands, including conditional no-ops. */
++			success_cmd_count++;
++			cmd_index++;
++			ret = 0;
++			continue;
+ 		}
+ 

@@ -632,6 +632,41 @@ static void update_cpu_ftr_reg(struct arm64_ftr_reg *reg, u64 new)
 
 }
 
+#ifdef CONFIG_MACH_GTS7XLWIFI_EUR_OPEN
+/*
+ * The local cache-type erratum traps EL0 CTR reads on all CPUs. Keep its
+ * strict_mask untouched. Only accept fields with a verified conservative
+ * system value on this exact PV04 CPU pair; never relax line sizes, DCZID,
+ * ISA fields or unknown bits.
+ */
+static bool gts7xl_ctr_handled(u64 boot, u64 val, u64 sys, u64 diff,
+			       u32 boot_midr, u32 midr)
+{
+	const u64 hints = BIT(CTR_DIC_SHIFT) | BIT(CTR_IDC_SHIFT);
+	const u64 granules = (0xfUL << CTR_ERG_SHIFT) | (0xfUL << CTR_CWG_SHIFT);
+	unsigned int shift;
+
+	if (boot_midr != 0x51df805e || midr != 0x411fd0d0 ||
+	    !cpus_have_cap(ARM64_MISMATCHED_CACHE_TYPE) ||
+	    !diff || (diff & ~(hints | granules)) ||
+	    (sys & hints) != (boot & val & hints))
+		return false;
+
+	for (shift = CTR_ERG_SHIFT; shift <= CTR_CWG_SHIFT; shift += 4) {
+		unsigned int a = (boot >> shift) & 15;
+		unsigned int b = (val >> shift) & 15;
+
+		if (a == b)
+			continue;
+		/* Only known 64/128-byte granules within DMA alignment. */
+		if (min(a, b) != 4 || max(a, b) != 5 ||
+		    ARCH_DMA_MINALIGN < 128 || ((sys >> shift) & 15) != 5)
+			return false;
+	}
+	return true;
+}
+#endif
+
 static int check_update_ftr_reg(u32 sys_id, int cpu, u64 val, u64 boot)
 {
 	struct arm64_ftr_reg *regp = get_arm64_ftr_reg(sys_id);
@@ -640,6 +675,18 @@ static int check_update_ftr_reg(u32 sys_id, int cpu, u64 val, u64 boot)
 	update_cpu_ftr_reg(regp, val);
 	if ((boot & regp->strict_mask) == (val & regp->strict_mask))
 		return 0;
+#ifdef CONFIG_MACH_GTS7XLWIFI_EUR_OPEN
+	if (sys_id == SYS_CTR_EL0 &&
+	    gts7xl_ctr_handled(boot, val, regp->sys_val,
+				(boot ^ val) & regp->strict_mask,
+				per_cpu(cpu_data, 0).reg_midr, read_cpuid_id())) {
+		pr_info("gts7xl-r6 CTR handled CPU%d boot=%#llx local=%#llx safe=%#llx\n",
+			cpu, boot, val, regp->sys_val);
+		return 0;
+	}
+	pr_warn("gts7xl-r6 strict CPU%d %s boot=%#llx local=%#llx diff=%#llx\n",
+		cpu, regp->name, boot, val, (boot ^ val) & regp->strict_mask);
+#endif
 	pr_debug("SANITY CHECK: Unexpected variation in %s. Boot CPU: %#016llx, CPU%d: %#016llx\n",
 			regp->name, boot, cpu, val);
 	return 1;
