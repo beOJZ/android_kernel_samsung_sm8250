@@ -327,6 +327,10 @@ static const struct arm64_ftr_bits ftr_id_mmfr4[] = {
 };
 
 static const struct arm64_ftr_bits ftr_id_pfr0[] = {
+#ifdef CONFIG_MACH_GTS7XLWIFI_EUR_OPEN
+	/* AArch32 CSV2 may differ; retain the weakest system value. */
+	ARM64_FTR_BITS(FTR_HIDDEN, FTR_NONSTRICT, FTR_LOWER_SAFE, 16, 4, 0),
+#endif
 	ARM64_FTR_BITS(FTR_HIDDEN, FTR_STRICT, FTR_LOWER_SAFE, 12, 4, 0),		/* State3 */
 	ARM64_FTR_BITS(FTR_HIDDEN, FTR_STRICT, FTR_LOWER_SAFE, 8, 4, 0),		/* State2 */
 	ARM64_FTR_BITS(FTR_HIDDEN, FTR_STRICT, FTR_LOWER_SAFE, 4, 4, 0),		/* State1 */
@@ -665,15 +669,51 @@ static bool gts7xl_ctr_handled(u64 boot, u64 val, u64 sys, u64 diff,
 	}
 	return true;
 }
+
+/*
+ * Like arm64 update_32bit_cpu_features() in Linux v6.12, exclude
+ * EL1-only fields from the sanity comparison if the system cannot
+ * run AArch32 at EL1. AA64PFR0 has already been sanitised here.
+ * Restrict this backport to the fields observed on PV04. Never change
+ * the shared register masks, the EL0 capabilities or the raw values.
+ */
+static u64 gts7xl_el1_only_mask(u32 id, u64 pfr0)
+{
+	if (cpuid_feature_extract_unsigned_field(pfr0, ID_AA64PFR0_EL1_SHIFT)
+	    != ID_AA64PFR0_EL1_64BIT_ONLY)
+		return 0;
+
+	switch (id) {
+	case SYS_ID_ISAR4_EL1:
+		return GENMASK_ULL(15, 12); /* SMC */
+	case SYS_ID_PFR1_EL1:
+		/* Virtualization, Security and ProgMod; not MProgMod. */
+		return GENMASK_ULL(15, 12) | GENMASK_ULL(7, 0);
+	default:
+		return 0;
+	}
+}
 #endif
 
 static int check_update_ftr_reg(u32 sys_id, int cpu, u64 val, u64 boot)
 {
 	struct arm64_ftr_reg *regp = get_arm64_ftr_reg(sys_id);
+	u64 diff;
 
 	BUG_ON(!regp);
 	update_cpu_ftr_reg(regp, val);
-	if ((boot & regp->strict_mask) == (val & regp->strict_mask))
+	diff = (boot ^ val) & regp->strict_mask;
+#ifdef CONFIG_MACH_GTS7XLWIFI_EUR_OPEN
+	if (diff && (sys_id == SYS_ID_ISAR4_EL1 || sys_id == SYS_ID_PFR1_EL1)) {
+		u64 pfr0 = read_sanitised_ftr_reg(SYS_ID_AA64PFR0_EL1);
+		u64 el1_only = gts7xl_el1_only_mask(sys_id, pfr0);
+
+		pr_info("gts7xl-r7 AArch32 CPU%d %s AA64PFR0=%#llx EL1-only=%#llx strict=%#llx\n",
+			cpu, regp->name, pfr0, diff & el1_only, diff & ~el1_only);
+		diff &= ~el1_only;
+	}
+#endif
+	if (!diff)
 		return 0;
 #ifdef CONFIG_MACH_GTS7XLWIFI_EUR_OPEN
 	if (sys_id == SYS_CTR_EL0 &&
@@ -685,7 +725,7 @@ static int check_update_ftr_reg(u32 sys_id, int cpu, u64 val, u64 boot)
 		return 0;
 	}
 	pr_warn("gts7xl-r6 strict CPU%d %s boot=%#llx local=%#llx diff=%#llx\n",
-		cpu, regp->name, boot, val, (boot ^ val) & regp->strict_mask);
+		cpu, regp->name, boot, val, diff);
 #endif
 	pr_debug("SANITY CHECK: Unexpected variation in %s. Boot CPU: %#016llx, CPU%d: %#016llx\n",
 			regp->name, boot, cpu, val);
