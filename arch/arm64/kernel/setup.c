@@ -37,6 +37,7 @@
 #include <linux/fs.h>
 #include <linux/proc_fs.h>
 #include <linux/memblock.h>
+#include <linux/of.h>
 #include <linux/of_fdt.h>
 #include <linux/efi.h>
 #include <linux/psci.h>
@@ -291,6 +292,79 @@ static int __init reserve_memblock_reserved_regions(void)
 	return 0;
 }
 arch_initcall(reserve_memblock_reserved_regions);
+
+#if defined(CONFIG_MACH_GTS7XLWIFI_EUR_OPEN) && defined(CONFIG_OF)
+/*
+ * The SM-T970 boot image keeps the vendor DT. On PV rev 0.4 it leaves
+ * two reference-board consumers enabled under a disabled GPIO provider.
+ * Run before of_platform_default_populate_init (arch_initcall_sync).
+ */
+static bool __init gts7xl_status(const char *path, const char *compat,
+			       bool enabled)
+{
+	struct device_node *np = of_find_node_by_path(path);
+	bool match = np && of_device_is_compatible(np, compat) &&
+		     of_device_is_available(np) == enabled;
+
+	of_node_put(np);
+	return match;
+}
+
+static void __init gts7xl_skip_orphan(const char *path, const char *compat,
+				      struct property *status)
+{
+	struct device_node *np = of_find_node_by_path(path);
+	struct device_node *state, *gpio;
+	int ret;
+
+	if (!np || !of_device_is_available(np) ||
+	    !of_device_is_compatible(np, compat))
+		goto out;
+	state = of_parse_phandle(np, "pinctrl-0", 0);
+	gpio = of_find_node_by_path("/soc/qcom,spmi@c440000/qcom,pm8150b@2/pinctrl@c000");
+	if (gpio && state && state->parent && state->parent->parent == gpio &&
+	    of_device_is_compatible(gpio, "qcom,spmi-gpio") &&
+	    !of_device_is_available(gpio) && gpio->parent &&
+	    !of_device_is_available(gpio->parent)) {
+		ret = of_update_property(np, status);
+		if (ret)
+			pr_warn("gts7xl: cannot disable %pOF: %d\n", np, ret);
+		else
+			pr_info("gts7xl: disabled orphan %pOF\n", np);
+	}
+	of_node_put(gpio);
+	of_node_put(state);
+out:
+	of_node_put(np);
+}
+
+static int __init gts7xl_fix_board_dt(void)
+{
+	/* These properties stay linked into the live tree after init. */
+	static struct property status[] = {
+		{ .name = "status", .value = "disabled", .length = sizeof("disabled") },
+		{ .name = "status", .value = "disabled", .length = sizeof("disabled") },
+	};
+	const char *model;
+
+	if (!of_root || of_property_read_string(of_root, "model", &model) ||
+	    strcmp(model, "Samsung GTS7XL PROJECT - PV Rev0.4 (board-id,6)"))
+		return 0;
+
+	if (gts7xl_status("/soc/qcom,spmi@c440000/qcom,pm8150b@3/qcom,haptics@c000",
+			 "qcom,haptics", false) &&
+	    gts7xl_status("/soc/msm_vibrator", "vibrator", true))
+		gts7xl_skip_orphan("/soc/regulator-haptics-boost",
+				   "regulator-fixed", &status[0]);
+
+	if (gts7xl_status("/soc/i2c@980000/max77705@66", "maxim,max77705", true) &&
+	    gts7xl_status("/soc/i2c@980000/pca9468@57", "nxp,pca9468", true))
+		gts7xl_skip_orphan("/soc/i2c@884000/qcom,smb1390@10",
+				   "qcom,i2c-pmic", &status[1]);
+	return 0;
+}
+arch_initcall(gts7xl_fix_board_dt);
+#endif
 
 u64 __cpu_logical_map[NR_CPUS] = { [0 ... NR_CPUS-1] = INVALID_HWID };
 
