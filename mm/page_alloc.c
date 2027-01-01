@@ -1188,6 +1188,19 @@ static __always_inline bool free_pages_prepare(struct page *page,
 		page->mapping = NULL;
 	if (memcg_kmem_enabled() && PageMemcgKmem(page))
 		__memcg_kmem_uncharge_page(page, order);
+#if defined(CONFIG_MEMCG) && defined(CONFIG_MACH_GTS7XLWIFI_EUR_OPEN)
+	/*
+	 * Do not let a charged order-0 page sit in the per-CPU lists
+	 * until a different task drains them. Keep bad_page() intact:
+	 * a residual pointer alone is not proof of a valid charge.
+	 */
+	if (!order && !check_free && unlikely(page_memcg(page))) {
+		pr_err_ratelimited("gts7xl-r4 charged before PCP pfn=%lx flags=%lx anon=%d swapbacked=%d\n",
+				   page_to_pfn(page), page->flags,
+				   !!PageAnon(page), !!PageSwapBacked(page));
+		check_free = true;
+	}
+#endif
 	if (check_free)
 		bad += free_pages_check(page);
 	if (bad)
@@ -3129,8 +3142,10 @@ void free_unref_page_list(struct list_head *list)
 	/* Prepare pages for freeing */
 	list_for_each_entry_safe(page, next, list, lru) {
 		pfn = page_to_pfn(page);
-		if (!free_unref_page_prepare(page, pfn))
+		if (!free_unref_page_prepare(page, pfn)) {
 			list_del(&page->lru);
+			continue;
+		}
 		set_page_private(page, pfn);
 	}
 

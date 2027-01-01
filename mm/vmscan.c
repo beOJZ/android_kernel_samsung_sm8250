@@ -1821,6 +1821,12 @@ static unsigned long isolate_lru_pages(unsigned long nr_to_scan,
 				pr_warn_ratelimited("gts7xl-r3 pre-isolate: id=%u booked=%lu seen=%u capped=%d foreign=%u flags=%u\n",
 					(unsigned int)mem_cgroup_id(lruvec_memcg(lruvec)),
 					booked, seen, capped, foreign, wrong_lru);
+			if (seen != booked && !capped && !foreign && !wrong_lru) {
+				int zone = page_zonenum(lru_to_page(src));
+
+				if (mem_cgroup_get_zone_lru_size(lruvec, lru, zone) == booked)
+					gts7xl_recount_active_anon(lruvec, zone);
+			}
 		}
 	}
 #endif

@@ -1161,6 +1161,49 @@ out:
 	return lruvec;
 }
 
+#if defined(CONFIG_MEMCG) && defined(CONFIG_MACH_GTS7XLWIFI_EUR_OPEN)
+/*
+ * Only repair one fully verified zone. Other zones may still have
+ * pending debits in update_lru_sizes(). Never adjust node/zone totals
+ * or charge ownership here. Caller holds the node LRU lock.
+ */
+bool gts7xl_recount_active_anon(struct lruvec *lv, int zid)
+{
+	struct mem_cgroup_per_node *mz;
+	struct list_head *head = &lv->lists[LRU_ACTIVE_ANON];
+	struct list_head *prev = head;
+	struct page *p;
+	unsigned long *slot, seen = 0;
+	unsigned int n = 0;
+
+	if (mem_cgroup_disabled() || zid < 0 || zid >= MAX_NR_ZONES)
+		return false;
+	mz = container_of(lv, struct mem_cgroup_per_node, lruvec);
+	if (mz->memcg == root_mem_cgroup)
+		return false;
+	lockdep_assert_held(&lruvec_pgdat(lv)->lru_lock);
+	list_for_each_entry(p, head, lru) {
+		if (++n > 32 || p->lru.prev != prev || !PageLRU(p) ||
+		    page_lru(p) != LRU_ACTIVE_ANON ||
+		    page_pgdat(p) != lruvec_pgdat(lv) ||
+		    page_memcg(p) != mz->memcg || page_zonenum(p) != zid)
+			return false;
+		prev = &p->lru;
+		seen += hpage_nr_pages(p);
+	}
+	if (head->prev != prev)
+		return false;
+	slot = &mz->lru_zone_size[zid][LRU_ACTIVE_ANON];
+	if (*slot != seen) {
+		pr_warn_ratelimited("gts7xl-r4 recount id=%u zid=%d old=%ld verified=%lu caller=%pS\n",
+				    (unsigned int)mem_cgroup_id(mz->memcg),
+				    zid, (long)*slot, seen, (void *)_RET_IP_);
+		*slot = seen;
+	}
+	return true;
+}
+#endif
+
 /**
  * mem_cgroup_update_lru_size - account for adding or removing an lru page
  * @lruvec: mem_cgroup per zone lru vector
@@ -1189,6 +1232,11 @@ void mem_cgroup_update_lru_size(struct lruvec *lruvec, enum lru_list lru,
 		*lru_size += nr_pages;
 
 	size = *lru_size;
+#if defined(CONFIG_MEMCG) && defined(CONFIG_MACH_GTS7XLWIFI_EUR_OPEN)
+	if (unlikely(size < 0) && nr_pages < 0 && lru == LRU_ACTIVE_ANON &&
+	    gts7xl_recount_active_anon(lruvec, zid))
+		return;
+#endif
 	if (WARN_ONCE(size < 0,
 		"%s(%p, %d, %d): lru_size %ld r2: zid=%d memcg=%u root=%d empty=%d\n",
 		__func__, lruvec, lru, nr_pages, size, zid,
