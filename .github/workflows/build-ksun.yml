@@ -23,7 +23,7 @@ on:
         type: boolean
         default: false
       ksu_ref:
-        description: "KSUN 分支、标签或提交（留空使用固定的 legacy，配套 Manager v3.4.2）"
+        description: "KSUN 分支、标签或提交（R2: aff55cb1 UAPI 7, Manager v3.5.0）"
         required: false
         default: ""
       ksu_hook:
@@ -164,7 +164,7 @@ jobs:
           ./scripts/setlocalversion --save-scmversion
           # 官方集成脚本：https://kernelsu-next.github.io/webpage/pages/installation.html
           set -uo pipefail
-          ref=${KSU_REF:-$KSU_PIN}
+          ref=${KSU_REF:-aff55cb161b41be6668079b32db9b8609c7640fa}
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/$ref/kernel/setup.sh" \
             | bash -s -- "$ref"
           actual=$(git -C KernelSU-Next rev-parse HEAD)
@@ -217,6 +217,12 @@ jobs:
           PY
           fi
 
+          # PV04 test branch only: fail closed on an unreviewed KSUN revision.
+          test "$actual" = aff55cb161b41be6668079b32db9b8609c7640fa
+          test "$KSU_HOOK" = kprobes
+          test "$uapi" = 7
+          git -C KernelSU-Next apply --check ../gts7xl-adb-root.patch
+          git -C KernelSU-Next apply ../gts7xl-adb-root.patch
           git -C KernelSU-Next diff --binary HEAD > "$RUNNER_TEMP/ksun-applied.patch"
           echo "KernelSU Next: $(git -C KernelSU-Next describe --tags --always) ($(git -C KernelSU-Next rev-parse --short HEAD))"
           version=$(git -C KernelSU-Next describe --tags --always)
@@ -353,6 +359,8 @@ jobs:
           if [[ "$FIX_SET" == life1-r4 ]]; then
             grep -aFq "$KSU_VERSION_TAG_OVERRIDE" "$image"
           fi
+          grep -aFq 'gts7xl-r2: direct adb_root unavailable' "$image"
+          if grep -aFq '/data/adb/ksu/lib/libadbroot.so' "$image"; then exit 1; fi
           grep -Eq ' [Tt] ksu_[[:alnum:]_]+([.]|$)' out/System.map
           if [[ "$KSU_HOOK" == kprobes && "$KSU_UAPI" == 5 ]]; then
             for sym in ksu_handle_execveat ksu_handle_sys_reboot; do

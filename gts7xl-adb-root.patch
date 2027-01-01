@@ -1,0 +1,44 @@
+--- a/kernel/feature/adb_root.c
++++ b/kernel/feature/adb_root.c
+@@ -1,3 +1,4 @@
++#include <linux/init.h>
+ #include <asm/ptrace.h>
+ #include <linux/namei.h>
+ #include <linux/path.h>
+@@ -16,6 +17,31 @@
+ 
+ #include "klog.h" // IWYU pragma: keep
+ 
++#if defined(CONFIG_MACH_GTS7XLWIFI_EUR_OPEN) && defined(KSU_KPROBES_HOOK)
++/*
++ * This legacy syscall tracepoint runs in atomic context. Do not register
++ * the optional direct adbd root feature or touch files/user memory here.
++ * Manager-authorized su is a separate path.
++ */
++long ksu_adb_root_handle_execve(struct pt_regs *regs)
++{
++    return 0;
++}
++
++long ksu_adb_root_handle_execveat(struct pt_regs *regs)
++{
++    return 0;
++}
++
++void __init ksu_adb_root_init(void)
++{
++    pr_info("gts7xl-r2: direct adb_root unavailable on Kprobes\n");
++}
++
++void __exit ksu_adb_root_exit(void)
++{
++}
++#else
+ DEFINE_STATIC_KEY_FALSE(ksu_adb_root);
+ 
+ static long is_exec_adbd(const char __user *filename_user)
+@@ -234,3 +260,4 @@
+ {
+     ksu_unregister_feature_handler(KSU_FEATURE_ADB_ROOT);
+ }
++#endif
