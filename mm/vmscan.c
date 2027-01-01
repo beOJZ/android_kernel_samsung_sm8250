@@ -1792,6 +1792,39 @@ static unsigned long isolate_lru_pages(unsigned long nr_to_scan,
 	unsigned long scan, total_scan, nr_pages;
 	LIST_HEAD(pages_skipped);
 
+#if defined(CONFIG_MEMCG) && defined(CONFIG_MACH_GTS7XLWIFI_EUR_OPEN)
+	/*
+	 * Caller holds pgdat->lru_lock. Check short active-anon lists
+	 * BEFORE isolation moves any page; never repair counters here.
+	 */
+	if (lru == LRU_ACTIVE_ANON && !mem_cgroup_disabled() &&
+	    !mem_cgroup_is_root(lruvec_memcg(lruvec))) {
+		unsigned long booked = mem_cgroup_get_lru_size(lruvec, lru);
+
+		if (booked <= 8 && !list_empty(src)) {
+			struct page *p;
+			unsigned int seen = 0, foreign = 0, wrong_lru = 0;
+			bool capped = false;
+
+			list_for_each_entry(p, src, lru) {
+				if (seen >= 9) {
+					capped = true;
+					break;
+				}
+				seen += hpage_nr_pages(p);
+				if (page_memcg(p) != lruvec_memcg(lruvec))
+					foreign++;
+				if (!PageLRU(p) || page_lru(p) != lru)
+					wrong_lru++;
+			}
+			if (seen != booked || foreign || wrong_lru)
+				pr_warn_ratelimited("gts7xl-r3 pre-isolate: id=%u booked=%lu seen=%u capped=%d foreign=%u flags=%u\n",
+					(unsigned int)mem_cgroup_id(lruvec_memcg(lruvec)),
+					booked, seen, capped, foreign, wrong_lru);
+		}
+	}
+#endif
+
 	scan = 0;
 	for (total_scan = 0;
 	     scan < nr_to_scan && nr_taken < nr_to_scan && !list_empty(src);
