@@ -1890,7 +1890,7 @@ void enqueue_usbc_cmd(usbc_cmd_queue_t *usbc_cmd_queue, usbc_cmd_data *cmd_data)
 	usbc_cmd_node	*temp_node = kzalloc(sizeof(usbc_cmd_node), GFP_KERNEL);
 
 	if (!temp_node) {
-		msg_maxim("failed to allocate usbc command queue");
+		pr_err("max77705: %s: failed to allocate usbc command queue\n", __func__);
 		return;
 	}
 
@@ -2008,7 +2008,7 @@ int max77705_i2c_opcode_write(struct max77705_usbc_platform_data *usbc_data,
 #else
 	msg_maxim("opcode 0x%x, write_length %d",
 			opcode, length + OPCODE_SIZE);
-	print_hex_dump(KERN_INFO, "max77705: opcode_write: ",
+	print_hex_dump_debug("max77705: opcode_write: ",
 			DUMP_PREFIX_OFFSET, 16, 1, write_values,
 			length + OPCODE_SIZE, false);
 #endif
@@ -2062,7 +2062,7 @@ int max77705_i2c_opcode_read(struct max77705_usbc_platform_data *usbc_data,
 #else
 	msg_maxim("opcode 0x%x, read_length %d, ret_error %d",
 			opcode, length + OPCODE_SIZE, size);
-	print_hex_dump(KERN_INFO, "max77705: opcode_read: ",
+	print_hex_dump_debug("max77705: opcode_read: ",
 			DUMP_PREFIX_OFFSET, 16, 1, values,
 			length + OPCODE_SIZE, false);
 #endif
@@ -2436,7 +2436,7 @@ static void max77705_usbc_cmd_run(struct max77705_usbc_platform_data *usbc_data)
 
 	run_node = kzalloc(sizeof(usbc_cmd_node), GFP_KERNEL);
 	if (!run_node) {
-		msg_maxim("failed to allocate muic command queue");
+		pr_err("max77705: %s: failed to allocate muic command queue\n", __func__);
 		return;
 	}
 
@@ -2466,7 +2466,7 @@ static void max77705_usbc_cmd_run(struct max77705_usbc_platform_data *usbc_data)
 		ret = max77705_i2c_opcode_write(usbc_data, cmd_data.opcode,
 				cmd_data.write_length, cmd_data.write_data);
 		if (ret < 0) {
-			msg_maxim("i2c write fail. dequeue opcode");
+			pr_err("max77705: %s: i2c write fail. dequeue opcode\n", __func__);
 			max77705_usbc_dequeue_queue(usbc_data);
 		}
 	}

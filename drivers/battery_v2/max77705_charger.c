@@ -164,7 +164,7 @@ static int max77705_get_vbus_state(struct max77705_charger_data *charger)
 		pr_info("%s: VBUS is invalid. CHGIN > CHGIN_OVLO", __func__);
 		break;
 	case 0x03:
-		pr_info("%s: VBUS is valid. CHGIN < CHGIN_OVLO", __func__);
+		pr_debug("%s: VBUS is valid. CHGIN < CHGIN_OVLO\n", __func__);
 		break;
 	default:
 		break;
@@ -244,7 +244,7 @@ static int max77705_chg_set_wdtmr_en(struct max77705_charger_data *charger, bool
 
 static int max77705_chg_set_wdtmr_kick(struct max77705_charger_data *charger)
 {
-	pr_info("%s: WDT Kick\n", __func__);
+	pr_debug("%s: WDT Kick\n", __func__);
 
 	max77705_update_reg(charger->i2c, MAX77705_CHG_REG_CNFG_06,
 			    (MAX77705_WDTCLR << CHG_CNFG_06_WDTCLR_SHIFT), CHG_CNFG_06_WDTCLR_MASK);
@@ -337,7 +337,7 @@ static int max77705_get_charging_health(struct max77705_charger_data *charger)
 			max77705_set_switching_frequency(charger, MAX77705_CHG_FSW_1_5MHz);
 	}
 
-	pr_info("%s: reg_data(0x%x)\n", __func__, reg_data);
+	pr_debug("%s: reg_data(0x%x)\n", __func__, reg_data);
 	switch (reg_data) {
 	case 0x00:
 		pr_info("%s: No battery and the charger is suspended\n",
@@ -364,7 +364,7 @@ static int max77705_get_charging_health(struct max77705_charger_data *charger)
 	if (charger->is_charging) {
 		max77705_read_reg(charger->i2c,
 			MAX77705_CHG_REG_DETAILS_00, &reg_data);
-		pr_info("%s: details00(0x%x)\n", __func__, reg_data);
+		pr_debug("%s: details00(0x%x)\n", __func__, reg_data);
 	}
 
 	/* get wdt status */
@@ -396,8 +396,12 @@ static int max77705_get_charging_health(struct max77705_charger_data *charger)
 	psy_do_property("max77705-fuelgauge", get,
 		POWER_SUPPLY_EXT_PROP_MEASURE_INPUT, val_vbyp);
 
-	pr_info("%s: vbus_state: 0x%x, chg_dtls: 0x%x, iin: %dmA, vbyp: %dmV, abnormal: %s\n",
-		__func__, vbus_state, chg_dtls, val_iin.intval, val_vbyp.intval, (abnormal_status ? "true" : "false"));
+	if (abnormal_status)
+		pr_info("%s: vbus_state: 0x%x, chg_dtls: 0x%x, iin: %dmA, vbyp: %dmV, abnormal: true\n",
+			__func__, vbus_state, chg_dtls, val_iin.intval, val_vbyp.intval);
+	else
+		pr_debug("%s: vbus_state: 0x%x, chg_dtls: 0x%x, iin: %dmA, vbyp: %dmV, abnormal: false\n",
+			__func__, vbus_state, chg_dtls, val_iin.intval, val_vbyp.intval);
 
 	/*  OVP is higher priority */
 	if (vbus_state == 0x02) {	/*  CHGIN_OVLO */
@@ -1159,7 +1163,7 @@ static void max77705_chg_monitor_work(struct max77705_charger_data *charger)
 	max77705_read_reg(charger->i2c, MAX77705_CHG_REG_CNFG_05, &reg_data);
 	reg_b2sovrc = (reg_data & CHG_CNFG_05_REG_B2SOVRC_MASK) >> CHG_CNFG_05_REG_B2SOVRC_SHIFT;
 
-	pr_info("%s: [CHG] MODE(0x%x), B2SOVRC(0x%x), otg_on(%d)\n",
+	pr_debug("%s: [CHG] MODE(0x%x), B2SOVRC(0x%x), otg_on(%d)\n",
 		__func__, reg_mode, reg_b2sovrc, charger->otg_on);
 }
 
